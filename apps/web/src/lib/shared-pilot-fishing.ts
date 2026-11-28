@@ -13,6 +13,8 @@ const cast = 1500;
 const wait = 10000;
 const reel = 1800;
 const leave = 3100;
+export const FISHING_LANDING_MS = 1000;
+const LANDING_REVEAL_MS = 400;
 export const FISHING_TIMING = { approach, cast, wait, reel, leave, total: approach + cast + wait + reel + leave };
 const provenance = { mode: 'DEMO', provenance: SHARED_PILOT_PROVENANCE } as const;
 const resultText = { released: '钓到一条小鱼，解钩后放回湖里。', noCatch: '这一竿没有钓到鱼，已收竿。' } as const;
@@ -53,11 +55,16 @@ export function fishingPose(visit: { residentId: Resident; startsAt: number | nu
   const phase = phaseAt(elapsed);
   const start = FISHING_WAIT[visit.residentId];
   const [x, y, z] = FISHING_SPOT;
+  const facing: CityPoint = [x + 2, y, z];
+  const leaveElapsed = elapsed - (FISHING_TIMING.total - leave);
+  if (phase.stage === 'leaving' && leaveElapsed < FISHING_LANDING_MS) {
+    return { stage: 'landing' as const, progress: leaveElapsed / FISHING_LANDING_MS, point: FISHING_SPOT, facing, walking: false };
+  }
   const walking = phase.stage === 'approaching' || phase.stage === 'leaving';
-  if (!walking) return { ...phase, point: FISHING_SPOT, facing: [x + 2, y, z] as CityPoint, walking };
+  if (!walking) return { ...phase, point: FISHING_SPOT, facing, walking };
   const first = start[2] - z;
   const second = x - start[0];
-  const remaining = phase.stage === 'leaving' ? 1 - phase.progress : phase.progress;
+  const remaining = phase.stage === 'leaving' ? 1 - (leaveElapsed - FISHING_LANDING_MS) / (leave - FISHING_LANDING_MS) : phase.progress;
   const sample = (distance: number): CityPoint => {
     const metres = Math.max(0, Math.min(first + second, distance));
     return [start[0] + Math.max(0, metres - first), y, start[2] - Math.min(first, metres)];
@@ -117,7 +124,9 @@ export class FishingVisits {
       const endsAt = startsAt === null ? null : startsAt + FISHING_TIMING.total;
       const stage: FishingStage = at < row.arrives_at ? 'travelling' : startsAt === null || at < startsAt ? 'queued'
         : at >= endsAt! ? 'completed' : phaseAt(at - startsAt).stage;
+      const landingAt = startsAt === null ? null : startsAt + approach + cast + wait + reel;
       return { id: `fishing-${row.movement_seq}`, residentId: row.resident_id, stage, startsAt, endsAt,
+        landingOutcome: landingAt !== null && at >= landingAt - LANDING_REVEAL_MS && at < landingAt + FISHING_LANDING_MS ? row.result : null,
         result: stage === 'completed' ? { outcome: row.result, text: resultText[row.result], recordedAt: endsAt! } : null };
     });
     type Kind = 'FISH_REQUESTED' | 'FISH_QUEUED' | 'FISH_CAST' | 'FISH_FINISHED';

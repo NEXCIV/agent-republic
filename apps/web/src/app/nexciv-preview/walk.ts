@@ -27,7 +27,7 @@ import { createCityCrowd, type PedestrianPath } from './city-crowd';
 import { CAFE_VENDOR, cafePose } from '../../lib/shared-pilot-cafe';
 import { coffeeVendorPose, createCoffeeService } from './coffee-service';
 import { WORKS_MANAGER, WORKS_MANAGER_POSITION } from '../../lib/shared-pilot-works';
-import { ANGLER_POSITION, PIER_ANGLER, fishingPose } from '../../lib/shared-pilot-fishing';
+import { ANGLER_POSITION, FISHING_LANDING_MS, PIER_ANGLER, fishingPose } from '../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../lib/shared-pilot-exploration';
 import { createStageInstallation } from './theatre-stage-installation';
 import { createNavigation, DESTINATION_FACING, placeAt, type AgentStart, type Connection, type EastRoutes, type Place, type ResidentId, type Visits } from './navigation';
@@ -1204,7 +1204,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       const facing = walking && currentOrder?.readyAt != null && serverTime > currentOrder.readyAt ? coworker : counter;
       cafeVendor.patrol.observe(reduced ? 0 : poseDt, vendorPosition, facing, walking);
     }
-    let showingRod = false;
     for (const id of SHARED_RESIDENTS) {
       const actor = sharedActors.get(id);
       const patrol = actor?.patrol;
@@ -1259,9 +1258,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         if (onDock) {
           patrol.observe(poseDt, observedPosition.set(...onDock.point), observedFacing.set(...onDock.facing), onDock.walking);
           const { stage } = onDock;
-          if (stage === 'casting' || stage === 'fishing' || stage === 'reeling') {
-            fishingGear?.update(patrol.root, stage, onDock.progress, poseDt > 0 && !reducedMotion.matches);
-            showingRod = true;
+          if (stage === 'casting' || stage === 'fishing' || stage === 'reeling' || stage === 'landing') {
+            fishingGear?.update(patrol.root, stage, onDock.progress, poseDt > 0 && !reducedMotion.matches, fishingVisit.landingOutcome);
           }
           continue;
         }
@@ -1305,7 +1303,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           inspecting ? 'nod' : speaking ? 'talk' : undefined);
       }
     }
-    if (!showingRod) fishingGear?.hide();
     if (coffeeService && projection && orders) {
       for (const { residentId, movement } of projection.residents) {
         const actor = sharedActors.get(residentId);
@@ -1392,6 +1389,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     const social = !cityWalk && (shift?.phase === 'inviting' || shift?.phase === 'chatting' || shift?.phase === 'reconnecting'
       || (interviewing && !byPier));
     const poseDt = playing ? dt : 0;
+    fishingGear?.reset();
     const cityTime = (cityObservation?.serverTime ?? 0) + (playing ? now - cityReceivedAt : 0);
     if (!sharedMode) poseWorksSite(pilot, cityTime, poseDt, conversation?.person?.id === WORKS_MANAGER.id ? primary?.root.position : undefined);
     let observedProgress: number | undefined;
@@ -1465,7 +1463,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }
       const phase = shift?.phase;
       const fishing = !cityWalk && (phase === 'casting' || phase === 'fishing' || phase === 'reeling');
-      if (!fishing) fishingGear?.hide();
+      const landing = !cityWalk && shift?.phase === 'done' && shift.fishResult && time - shift.since < FISHING_LANDING_MS;
       if (cityWalk) {
         const seat = theatre01?.status === 'seated' && theatre01.walk?.requestId === cityWalk.requestId
           ? theatre01.position : undefined;
@@ -1483,7 +1481,9 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         if (observer) primary.observe(poseDt, interviewSpot, regularPosition);
         else {
           primary.observe(poseDt, fishingSpot, waterFacing);
-          if (fishing) fishingGear?.update(primary.root, phase, progress, playing);
+          if (fishing) fishingGear?.update(primary.root, phase, progress, playing && !reducedMotion.matches);
+          if (landing) fishingGear?.update(primary.root, 'landing', THREE.MathUtils.clamp((time - shift.since) / FISHING_LANDING_MS, 0, 1),
+            playing && !reducedMotion.matches, shift.fishResult);
         }
       } else if (shift?.phase === 'walking') {
         observedPosition.lerpVectors(counter, seatFront, progress);

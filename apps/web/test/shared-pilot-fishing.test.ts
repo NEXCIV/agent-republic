@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 import { SharedPilotStore } from '../src/lib/shared-pilot-store';
 import { FISHING_SPOT } from '../src/lib/cafe-geometry';
-import { FISHING_TIMING, fishingOutcome } from '../src/lib/shared-pilot-fishing';
+import { FISHING_LANDING_MS, FISHING_TIMING, fishingOutcome, fishingPose } from '../src/lib/shared-pilot-fishing';
 
 it('checks the owning session, rejects claimed outcomes, and resumes a single fishing request', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'nexciv-fishing-'));
@@ -52,6 +52,22 @@ it('gives the first physical arrival the rod and resumes a queued resident after
     store.close();
     store = new SharedPilotStore(file, () => now);
     expect(store.observe(a).fishing).toEqual(queue);
+    const trip = trips[0]!;
+    const landingAt = trip.arrivesAt + FISHING_TIMING.total - FISHING_TIMING.leave;
+    now = landingAt - 800;
+    expect(store.observe(a).fishing.visits.find(visit => visit.residentId === trip.residentId)?.landingOutcome).toBeNull();
+    now = landingAt;
+    const landing = store.observe(a).fishing;
+    expect(landing.visits.find(visit => visit.residentId === trip.residentId)).toMatchObject({
+      stage: 'leaving', landingOutcome: fishingOutcome(trip.acceptedAt, trip.residentId), result: null,
+    });
+    expect(landing.events.some(event => event.kind === 'FISH_FINISHED')).toBe(false);
+    expect(fishingPose({ residentId: trip.residentId, startsAt: trip.arrivesAt }, now)).toMatchObject({
+      stage: 'landing', walking: false, point: FISHING_SPOT,
+    });
+    expect(fishingPose({ residentId: trip.residentId, startsAt: trip.arrivesAt }, now + FISHING_LANDING_MS)).toMatchObject({
+      stage: 'leaving', walking: true, point: FISHING_SPOT,
+    });
     now = trips[0]!.arrivesAt + FISHING_TIMING.total;
     const handoff = store.observe(a).fishing;
     expect(handoff.visits.find(visit => visit.residentId === trips[0]!.residentId)?.stage).toBe('completed');
