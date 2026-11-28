@@ -187,7 +187,7 @@ SQLite v8 增加独立的调研目标表，保留既有行程、巡查和角色�
 
 访客可点北岸码头的阿澄，或从「地点与居民」打开面板。芦苇浅滩、木码头和深水外沿各提供三个落点。共享试玩一次接待一位钓客，按实际到场时间、受理序号排队，钓客离位后开放下一位。网页和 Agent 读取同一服务端时钟、落点水情、线索观测时间与等待时长。八种鱼在各自的落点间巡游，画面与鱼情使用同一组路径。
 
-网页通过 `delegateFishing` 交办并跟看。已启动的模型 API 和已配置 MCP 凭据的居民由其 Agent 决策，其余由内置规则 Agent 参考水纹、观测时间和角色偏好执行。到场后从全部九个落点选择，选中另一片水域则先移动。模型 API 和共享 MCP 也可自行用 `goFishing` 传入 `zoneId`（`reeds`、`dock`、`deep`），抵达后用 `lakeCast` 在指定水域落点。浮漂未正式咬钩时，等待至少 15 秒可作一次取舍，用 `lakeWait` 多等 20 秒、用 `lakeRecast` 换落点，或用 `lakeStop` 收竿。决策携带 `visitId`、`revision`、`observedAt` 和幂等请求 ID。服务器处理咬钩、收线、挣脱和放生，未作决定时按当前等待期限自动收线。
+网页通过 `delegateFishing` 交办并跟看。运行中的模型 API 和近期已连接的 MCP Agent 优先接手，其余由内置规则 Agent 参考水纹、观测时间和角色偏好执行。到场后从全部九个落点选择，选中另一片水域则先移动。模型 API 和共享 MCP 也可自行用 `goFishing` 传入 `zoneId`（`reeds`、`dock`、`deep`），抵达后用 `lakeCast` 在指定水域落点。浮漂未正式咬钩时，等待至少 15 秒可作一次取舍，用 `lakeWait` 多等 20 秒、用 `lakeRecast` 换落点，或用 `lakeStop` 收竿。决策携带 `visitId`、`revision`、`observedAt` 和幂等请求 ID。服务器处理咬钩、收线、挣脱和放生，未作决定时按当前等待期限自动收线。
 
 SQLite v11 在 v7 已有的 `shared_pilot_fishing` 表增加钓局状态，保留旧记录和省略 `zoneId` 的旧钓鱼动作。每条遇到的鱼按鱼种生成并保存随机体长。新钓局成功提鱼时保留 3.4 秒的出水与放生阶段，随后所属浏览器弹出 3D 渔获展示，离位后发布 `FISH_FINISHED`。图鉴保存每位居民的首次记录、总渔获和最大尺寸，挣脱的鱼记入活动结果。记录标注 `AI_SIMULATED`。GLB 来源及映射见[素材说明](../../apps/web/public/nexciv-walk/fish/CREDITS.md)。
 

@@ -60,7 +60,7 @@ export class SharedPilotRuntime {
   private readonly lastExternalCallAt = new Map<SharedPilotResidentId, number>();
   private readonly modelRuns = new Map<SharedPilotResidentId, SharedPilotModelRun>();
 
-  constructor(file: string, clock: () => number = Date.now, private readonly socialEnabled = true,
+  constructor(file: string, private readonly clock: () => number = Date.now, private readonly socialEnabled = true,
     private readonly externalResidents: readonly SharedPilotResidentId[] = []) {
     this.store = new SharedPilotStore(file, clock);
     try {
@@ -123,7 +123,8 @@ export class SharedPilotRuntime {
   }
   delegateFishing(session: string, residents: readonly SharedPilotResidentId[], requestId: string) {
     const { residentId } = this.authorizedProfile(session, residents);
-    const driver = this.modelRuns.get(residentId)?.active || this.store.profile(session).hasKey ? 'agent' : 'rules';
+    const mcp = this.store.profile(session).hasKey && this.modelProfile(residentId).mcpConnected;
+    const driver = this.modelRuns.get(residentId)?.active || mcp ? 'agent' : 'rules';
     const receipt = this.store.goFishing(session, { action: 'goFishing', requestId, zoneId: 'dock' }, residents, driver);
     this.start();
     return receipt;
@@ -148,9 +149,10 @@ export class SharedPilotRuntime {
   }
 
   modelProfile(residentId: SharedPilotResidentId) {
+    const lastCall = this.lastExternalCallAt.get(residentId);
     return {
       modelRun: this.modelRuns.get(residentId)?.view ?? null,
-      mcpConnected: Date.now() - (this.lastExternalCallAt.get(residentId) ?? 0) <= 120000 && !this.modelRuns.has(residentId),
+      mcpConnected: lastCall !== undefined && this.clock() - lastCall <= 120000 && !this.modelRuns.has(residentId),
     };
   }
 
@@ -416,6 +418,9 @@ export class SharedPilotRuntime {
     return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration,
       engines: this.connections.map(({ residentId }) => {
         const run = this.modelRuns.get(residentId);
+        if (!run?.active && fishing.visits.some(visit => visit.residentId === residentId && visit.driver === 'rules' && visit.stage !== 'completed')) {
+          return { residentId, driver: 'RULES' as const };
+        }
         if (run) return { residentId, driver: 'MODEL' as const, status: run.view.status };
         if (!external.has(residentId)) return { residentId, driver: 'RULES' as const };
         const lastCall = this.lastExternalCallAt.get(residentId);

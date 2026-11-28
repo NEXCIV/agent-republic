@@ -18,7 +18,9 @@ describe.skipIf(!process.getBuiltinModule?.('node:sqlite'))('two connected rule 
     try {
       const ids = ['01'] as const;
       const { session } = runtime.claimProfile({ name: '小满', avatar: 'citizen' }, ids, '');
-      const key = driver === 'agent' ? runtime.setProfileKey(session, true, ids).key! : null;
+      const issued = runtime.setProfileKey(session, true, ids).key!;
+      const key = driver === 'agent' ? issued : null;
+      if (key) runtime.actWithProfileKey(key, ids, { action: 'observe' });
       const request = randomUUID();
       expect(() => runtime.delegateFishing('', ids, request)).toThrow(expect.objectContaining({ code: 'AUTH_REQUIRED' }));
       const receipt = runtime.delegateFishing(session, ids, request);
@@ -28,10 +30,12 @@ describe.skipIf(!process.getBuiltinModule?.('node:sqlite'))('two connected rule 
       runtime = new SharedPilotRuntime(file, () => at, false);
       at = receipt.arrivesAt + 5000;
       runtime.tick();
-      const first = runtime.snapshot().fishing;
+      const snapshot = runtime.snapshot();
+      const first = snapshot.fishing;
       const visit = first.visits.at(-1)!;
       expect(first.visits).toHaveLength(1);
       if (!key) {
+        expect(snapshot.engines[0]).toMatchObject({ residentId: '01', driver: 'RULES' });
         expect(visit.lake?.revision).toBe(1);
         expect(first.events.some(event => event.kind === 'FISH_DECISION')).toBe(true);
       } else {
