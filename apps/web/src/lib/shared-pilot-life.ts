@@ -1,0 +1,262 @@
+import { SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
+import { z } from 'zod';
+
+export const CITY_JOBS = {
+  cafe: { title: '咖啡摊店员', place: 'cafe', workplace: '咖啡街', description: '协助备杯、整理柜台和核对点单。', duration: 24_000,
+    tasks: ['清点杯具', '核对当班点单'] },
+  works: { title: '建设中心见习员', place: 'works', workplace: '公共建设中心', description: '核对现场清单并整理当班巡查记录。', duration: 32_000,
+    tasks: ['复核入口动线', '登记当班交接'] },
+} as const;
+export const CITY_SOCIAL = {
+  greet: '打招呼', coffee: '请喝咖啡', gift: '送城市明信片', invite: '约在咖啡街见面',
+  help: '请帮忙巡查', disagree: '表达不满', apologize: '道歉',
+} as const;
+
+type Resident = SharedPilotResidentId;
+const jobSchema = z.enum(['cafe', 'works']);
+const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']);
+const targetSchema = z.enum(SHARED_PILOT_RESIDENT_IDS);
+const requestId = sharedPilotMoveRequestSchema.shape.requestId;
+export const lifeActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('applyJob'), requestId, jobId: jobSchema }).strict(),
+  z.object({ action: z.literal('startShift'), requestId }).strict(),
+  z.object({ action: z.literal('workStep'), requestId, step: z.union([z.literal(0), z.literal(1)]) }).strict(),
+  z.object({ action: z.literal('takeJobLeave'), requestId }).strict(),
+  z.object({ action: z.literal('quitJob'), requestId }).strict(),
+  z.object({ action: z.literal('socialOffer'), requestId, verb: verbSchema, target: targetSchema }).strict(),
+  z.object({ action: z.literal('socialReply'), requestId, offerId: z.string().uuid(), decision: z.enum(['accept', 'decline']) }).strict(),
+]);
+export type LifeAction = z.infer<typeof lifeActionSchema>;
+export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
+type JobId = z.infer<typeof jobSchema>;
+type SocialVerb = z.infer<typeof verbSchema>;
+type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number };
+type Career = { jobId?: JobId; experience: Record<JobId, number>; performance: Record<JobId, number>; readyAt: number; shift?: Shift };
+type Relationship = { familiarity: number; trust: number; tension: number };
+type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
+type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
+  status: OfferStatus; meetAt?: number };
+type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
+  kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL'; verb?: SocialVerb };
+type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
+
+export type LifeState = {
+  revision: number;
+  careers: Record<Resident, Career>; relationships: Record<Resident, Relationship>; offers: Offer[]; events: LifeEvent[];
+  contacts: Partial<Record<`${Resident}:${SocialVerb}`, number>>;
+  receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
+};
+export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean };
+export const CITY_SOCIAL_RANGE = 12;
+const SOCIAL_WAIT = 60_000;
+const SHIFT_BREAK = 35_000;
+const LEAVE_MS = 90_000;
+const isDirect = (verb: SocialVerb) => verb === 'greet' || verb === 'disagree';
+export const otherResident = (actor: Resident): Resident => actor === '01' ? '02' : '01';
+
+function canAccept(offer: Offer, context: LifeContext) {
+  if (!context.free[offer.to]) return false;
+  if (offer.verb === 'invite') return context.free[offer.from];
+  if (offer.verb === 'coffee') return context.near && context.atCafe;
+  if (offer.verb === 'help') return context.near && context.helpAvailable;
+  return true;
+}
+
+export function emptyLife(): LifeState {
+  const career = (): Career => ({ experience: { cafe: 0, works: 0 }, performance: { cafe: 0, works: 0 }, readyAt: 0 });
+  const relationship = (): Relationship => ({ familiarity: 0, trust: 0, tension: 0 });
+  return { revision: 0, careers: { '01': career(), '02': career() }, relationships: { '01': relationship(), '02': relationship() },
+    offers: [], events: [], contacts: {}, receipts: { '01': {}, '02': {} } };
+}
+
+export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id].shift?.endsAt ?? 0) > at;
+export const activeOuting = (life: LifeState | undefined, id: Resident, at: number) => life?.offers.some(offer =>
+  offer.status === 'meeting' && (offer.from === id || offer.to === id) && (offer.meetAt ?? 0) > at) ?? false;
+
+const ranked = (xp: number) => xp >= 5 ? '熟练' : xp >= 2 ? '独立当班' : '见习';
+const bounded = (value: number) => Math.min(100, Math.max(0, value));
+
+function changeRelationship(life: LifeState, from: Resident, to: Resident, verb: SocialVerb) {
+  const changes: Record<SocialVerb, [number, number, number]> = {
+    greet: [3, 1, 0], gift: [3, 6, 0], coffee: [4, 5, 0], invite: [8, 5, -2],
+    help: [3, 3, 0], disagree: [1, -4, 18], apologize: [1, 3, -20],
+  };
+  const [familiarity, trust, tension] = changes[verb];
+  for (const id of [from, to]) {
+    const relationship = life.relationships[id];
+    relationship.familiarity = bounded(relationship.familiarity + familiarity);
+    relationship.trust = bounded(relationship.trust + (id === to ? trust : Math.trunc(trust / 2)));
+    relationship.tension = bounded(relationship.tension + (id === to ? tension : Math.trunc(tension / 2)));
+  }
+}
+
+function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
+  life.events = [...life.events, { ...event, id: `life-${++life.revision}`, provenance: SHARED_PILOT_PROVENANCE }]
+    .sort((a, b) => a.happenedAt - b.happenedAt).slice(-30);
+}
+
+export function advanceLife(life: LifeState, at: number) {
+  let changed = false;
+  for (const id of SHARED_PILOT_RESIDENT_IDS) {
+    const career = life.careers[id];
+    const shift = career.shift;
+    if (!shift || shift.recorded || at < shift.endsAt) continue;
+    shift.recorded = true;
+    career.experience[shift.jobId]++;
+    career.performance[shift.jobId] += shift.nextStep;
+    career.readyAt = shift.endsAt + SHIFT_BREAK;
+    log(life, { residentId: id, happenedAt: shift.endsAt,
+      kind: 'SHIFT_FINISHED', text: `${id} 号完成了一班${CITY_JOBS[shift.jobId].title}的工作。` });
+    changed = true;
+  }
+  for (const offer of life.offers) {
+    if (offer.status === 'pending' && offer.deadline <= at) { offer.status = 'expired'; changed = true; }
+    if (offer.status !== 'meeting' || offer.meetAt === undefined || at < offer.meetAt) continue;
+    offer.status = 'accepted';
+    changeRelationship(life, offer.from, offer.to, 'invite');
+    log(life, { residentId: offer.from, target: offer.to, verb: 'invite',
+      happenedAt: offer.meetAt, kind: 'SOCIAL_ACCEPTED', text: `${offer.from} 号和 ${offer.to} 号在咖啡街见了面。` });
+    changed = true;
+  }
+  return changed;
+}
+
+function socialIssue(life: LifeState, actor: Resident, verb: SocialVerb, at: number, context: LifeContext) {
+  const peer = otherResident(actor);
+  if (!context.free[actor] || (isDirect(verb) && !context.free[peer])) return '居民正在忙，等空下来再互动。';
+  if (verb !== 'invite' && !context.near) return '两位居民需要先到附近。';
+  if (verb === 'coffee' && !context.atCafe) return '到咖啡街可以请对方喝咖啡。';
+  if (verb === 'help' && !context.helpAvailable) return '现场没有可领取的巡查。';
+  if (verb === 'apologize' && life.relationships[actor].tension <= 0) return '目前没有需要道歉的冲突。';
+  if (verb === 'disagree' && life.relationships[actor].familiarity === 0) return '先认识对方，再表达不满。';
+  const last = life.contacts[`${actor}:${verb}`];
+  if (last !== undefined && at < last + (verb === 'greet' ? 45_000 : 90_000)) return '刚进行过这项互动，请稍后再试。';
+  if (!isDirect(verb) && life.offers.some(offer => offer.status === 'pending' || offer.status === 'meeting')) return '请先处理已有的邀请。';
+}
+
+function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
+  return shift && at >= shift.arrivesAt + step * 9000 && at < shift.endsAt && shift.nextStep === step;
+}
+
+export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext) {
+  const career = life.careers[actor];
+  const peer = otherResident(actor);
+  const shift = career.shift;
+  const steps = shift && at >= shift.arrivesAt && at < shift.endsAt ? ([0, 1] as const).map(step => ({
+    label: CITY_JOBS[shift.jobId].tasks[step], command: { action: 'workStep' as const, step },
+    reason: shift.nextStep > step ? '已登记' : canWorkStep(shift, step, at) ? undefined : '等待当前步骤',
+  })) : undefined;
+  const careerActions: { label: string; command: LifeIntent; reason?: string }[] = steps ?? (career.jobId ? [
+    { label: '去上班', command: { action: 'startShift' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt ? '还没到下一班。' : undefined },
+    { label: '请假', command: { action: 'takeJobLeave' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt - SHIFT_BREAK ? '已经请假。' : undefined },
+    { label: '辞职', command: { action: 'quitJob' }, reason: activeShift(life, actor, at) ? '请先结束当班工作。' : undefined },
+  ] : (Object.keys(CITY_JOBS) as JobId[]).map(jobId => ({ label: `应聘${CITY_JOBS[jobId].title}`, command: { action: 'applyJob', jobId } })));
+  const socialActions = verbSchema.options.map(verb => ({ label: CITY_SOCIAL[verb], command: { action: 'socialOffer' as const, verb, target: peer },
+    reason: socialIssue(life, actor, verb, at, context) }));
+  return { careerActions, socialActions };
+}
+
+type Effects = { start: (job: JobId) => number; coffee: () => void; help: () => void; meet: () => number; newId: () => string };
+export class LifeActionError extends Error {
+  constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
+}
+
+export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects) {
+  const previous = life.receipts[actor][action.requestId];
+  const hash = JSON.stringify(action);
+  if (previous) {
+    if (previous.hash !== hash) throw new LifeActionError('CONFLICT', '请求编号已用于另一项活动。');
+    return previous.receipt;
+  }
+  if (Object.keys(life.receipts[actor]).length >= 600) throw new LifeActionError('LIMIT_REACHED', '本地试玩的生活记录已满。');
+  const receipt: Receipt = { action: action.action, residentId: actor, acceptedAt: at, mode: 'DEMO', provenance: SHARED_PILOT_PROVENANCE };
+  const career = life.careers[actor];
+  const baseEvent = { residentId: actor, happenedAt: at };
+  const peer = otherResident(actor);
+  switch (action.action) {
+    case 'applyJob':
+      if (career.jobId) throw new LifeActionError('CONFLICT', '请先辞去当前职业。');
+      career.jobId = action.jobId;
+      career.readyAt = at;
+      log(life, { ...baseEvent, kind: 'JOB_HIRED', text: `${actor} 号入职${CITY_JOBS[action.jobId].title}。` });
+      break;
+    case 'startShift': {
+      if (!context.free[actor]) throw new LifeActionError('BUSY', '请先完成当前活动。');
+      if (!career.jobId || at < career.readyAt) throw new LifeActionError('CONFLICT', '暂无可开始的班次。');
+      const arrivesAt = effects.start(career.jobId);
+      career.shift = { jobId: career.jobId, arrivesAt, endsAt: arrivesAt + CITY_JOBS[career.jobId].duration, recorded: false, nextStep: 0 };
+      break;
+    }
+    case 'workStep': {
+      const shift = career.shift;
+      if (!shift || !canWorkStep(shift, action.step, at)) throw new LifeActionError('CONFLICT', '这项工作还未开始或已经完成。');
+      shift.nextStep++;
+      log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号完成「${CITY_JOBS[shift.jobId].tasks[action.step]}」。` });
+      break;
+    }
+    case 'takeJobLeave':
+    case 'quitJob': {
+      if (activeShift(life, actor, at)) throw new LifeActionError('BUSY', '请先结束当前班次。');
+      if (!career.jobId) throw new LifeActionError('CONFLICT', '居民当前没有工作。');
+      const quit = action.action === 'quitJob';
+      if (!quit && (!context.free[actor] || at < career.readyAt - SHIFT_BREAK)) throw new LifeActionError('CONFLICT', '当前无法请假。');
+      log(life, { ...baseEvent, kind: quit ? 'JOB_LEFT' : 'JOB_LEAVE', text: quit
+        ? `${actor} 号辞去了${CITY_JOBS[career.jobId].title}。` : `${actor} 号请假，推迟了下一班。` });
+      if (quit) delete career.jobId;
+      else career.readyAt = at + LEAVE_MS;
+      break;
+    }
+    case 'socialOffer': {
+      if (action.target !== peer) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
+      const issue = socialIssue(life, actor, action.verb, at, context);
+      if (issue) throw new LifeActionError(action.verb !== 'invite' && !context.near ? 'UNREACHABLE' : 'CONFLICT', issue);
+      life.contacts[`${actor}:${action.verb}`] = at;
+      if (isDirect(action.verb)) {
+        changeRelationship(life, actor, peer, action.verb);
+        log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
+      } else {
+        const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + SOCIAL_WAIT };
+        life.offers = [...life.offers, offer].slice(-24);
+        receipt.offerId = offer.id;
+      }
+      break;
+    }
+    case 'socialReply': {
+      const offer = life.offers.find(candidate => candidate.id === action.offerId && candidate.to === actor);
+      if (!offer) throw new LifeActionError('NOT_FOUND', '找不到发给你的互动。');
+      if (offer.status !== 'pending') throw new LifeActionError('CONFLICT', '这条互动已经处理。');
+      receipt.offerId = offer.id;
+      if (action.decision === 'decline') { offer.status = 'declined'; break; }
+      const verb = offer.verb;
+      if (!canAccept(offer, context)) throw new LifeActionError('BUSY', '请等相关居民空闲并到达活动地点。');
+      if (verb === 'coffee') effects.coffee();
+      if (verb === 'help') effects.help();
+      if (verb === 'invite') { offer.status = 'meeting'; offer.meetAt = effects.meet(); break; }
+      offer.status = 'accepted';
+      changeRelationship(life, peer, actor, verb);
+      log(life, { ...baseEvent, target: peer, verb, kind: 'SOCIAL_ACCEPTED', text: `${actor} 号接受了 ${peer} 号的「${CITY_SOCIAL[verb]}」。` });
+      break;
+    }
+  }
+  life.receipts[actor][action.requestId] = { hash, receipt };
+  return receipt;
+}
+
+export function lifeProjection(life: LifeState, at: number) {
+  const career = (id: Resident) => {
+    const { jobId, readyAt, shift, experience, performance } = life.careers[id];
+    const xp = jobId ? experience[jobId] : 0;
+    return { jobId, readyAt, experience: xp, completedTasks: jobId ? performance[jobId] : 0, rank: jobId ? ranked(xp) : undefined,
+      shift: shift && { jobId: shift.jobId, arrivesAt: shift.arrivesAt, endsAt: shift.endsAt,
+        stage: at < shift.arrivesAt ? 'travelling' as const : at < shift.endsAt ? 'working' as const : 'completed' as const } };
+  };
+  const outing = life.offers.find(offer => offer.status === 'meeting' && offer.meetAt !== undefined);
+  return { careers: { '01': career('01'), '02': career('02') }, events: life.events,
+    outing: outing && { participants: [outing.from, outing.to], arriveTogetherAt: outing.meetAt! - 6000, endsAt: outing.meetAt! } };
+}
+
+export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext) {
+  return { ...lifeOptions(life, actor, at, context), experience: life.careers[actor].experience, relationship: life.relationships[actor],
+    inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
+    outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
+}

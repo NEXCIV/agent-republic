@@ -14,12 +14,13 @@ import type { ExplorationAction } from './shared-pilot-exploration';
 import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
+import type { LifeAction } from './shared-pilot-life';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
 export type SharedAgentCommand = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest
   | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | WorksTalk | WorksGoalAction | GoFishing | LakeDecision | FishingTalk | ExplorationAction
-  | ResolvePlayerNote | BenchRest | CouncilRead | SharedTheatreAction | { action: 'observe' };
+  | ResolvePlayerNote | BenchRest | CouncilRead | SharedTheatreAction | LifeAction | { action: 'observe' };
 const PREFERENCES: Record<SharedPilotResidentId, readonly SharedPilotPlaceId[]> = {
   '01': ['plaza', 'governance', 'cafe', 'works'],
   '02': ['cafe', 'works', 'plaza', 'governance'],
@@ -91,6 +92,12 @@ export class SharedPilotRuntime {
 
   profile(session: string) { return this.store.profile(session); }
   profileNotes(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.profileNotes(session, residents); }
+  profileLife(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.profileLife(session, residents); }
+  lifeAction(session: string, residents: readonly SharedPilotResidentId[], command: LifeAction) {
+    const result = this.store.lifeAction(session, command, residents);
+    this.start();
+    return result;
+  }
   readCouncilNotice(session: string, residents: readonly SharedPilotResidentId[], command: CouncilRead) {
     return this.store.readCouncilNotice(session, command, residents);
   }
@@ -196,6 +203,14 @@ export class SharedPilotRuntime {
     switch (command.action) {
       case 'observe':
         return observation;
+      case 'applyJob':
+      case 'startShift':
+      case 'workStep':
+      case 'takeJobLeave':
+      case 'quitJob':
+      case 'socialOffer':
+      case 'socialReply':
+        return this.store.lifeAction(token, command);
       case 'resolvePlayerNote':
         return this.store.resolvePlayerNote(token, command);
       case 'moveTo':
@@ -379,6 +394,18 @@ export class SharedPilotRuntime {
     for (const connection of this.connections) {
       if (external.has(connection.residentId)) continue;
       const observation = connection === this.connections[0] ? firstObservation : this.observeConnection(connection);
+      const offer = observation.lifeSelf.inbox[0];
+      if (offer?.canAccept && observation.serverTime >= offer.createdAt + 1400) {
+        const relationship = observation.lifeSelf.relationship;
+        const decision = offer.verb !== 'apologize' && (relationship.tension >= 16
+          || (offer.verb === 'help' && relationship.familiarity < 3)) ? 'decline' : 'accept';
+        try { this.store.lifeAction(connection.token, { action: 'socialReply', requestId: randomUUID(), offerId: offer.id, decision }); }
+        catch (error) {
+          if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE'].includes(error.code)) throw error;
+        }
+        continue;
+      }
+      if (observation.life.outing || Object.values(observation.life.careers).some(career => career.shift && career.shift.stage !== 'completed')) continue;
       if (observation.cafe.orders.some(order => order.stage !== 'completed')) continue;
       if (observation.works.visits.some(visit => visit.stage !== 'completed')) continue;
       if (observation.works.briefs.some(brief => brief.stage !== 'waiting' && worksBriefActive(brief))) continue;
@@ -413,9 +440,9 @@ export class SharedPilotRuntime {
   }
 
   snapshot() {
-    const { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration } = this.observeConnection(this.connections[0]!);
+    const { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life } = this.observeConnection(this.connections[0]!);
     const external = this.externallyControlled(profiles);
-    return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration,
+    return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life,
       engines: this.connections.map(({ residentId }) => {
         const run = this.modelRuns.get(residentId);
         if (!run?.active && fishing.visits.some(visit => visit.residentId === residentId && visit.driver === 'rules' && visit.stage !== 'completed')) {

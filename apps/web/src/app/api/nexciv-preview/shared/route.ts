@@ -10,6 +10,7 @@ import { cafeTalkSchema, drinkCoffeeSchema, orderCoffeeSchema } from '../../../.
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, worksGoalActionSchema, worksTalkSchema } from '../../../../lib/shared-pilot-works';
 import { delegateFishingSchema, fishingTalkSchema, goFishingSchema } from '../../../../lib/shared-pilot-fishing';
 import { lakeDecisionSchema } from '../../../../lib/north-lake-trip';
+import { lifeActionSchema } from '../../../../lib/shared-pilot-life';
 import { explorationActionSchema } from '../../../../lib/shared-pilot-exploration';
 import { resolvePlayerNoteSchema, submitPlayerNoteSchema } from '../../../../lib/shared-pilot-notes';
 import { benchRestSchema } from '../../../../lib/shared-pilot-bench';
@@ -19,7 +20,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 21;
+const PILOT_RUNTIME_VERSION = 22;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -88,7 +89,8 @@ export function GET(request: NextRequest) {
     const ownResidentId = resident && config.profileResidents.includes(resident) ? resident : null;
     return json({ ...pilot.snapshot(), profilesEnabled: config.profileResidents.length > 0,
       ownResidentId, ownModelRun: ownResidentId ? pilot.modelProfile(ownResidentId).modelRun : null,
-      ownNotes: ownResidentId ? pilot.profileNotes(session!, config.profileResidents) : [] });
+      ownNotes: ownResidentId ? pilot.profileNotes(session!, config.profileResidents) : [],
+      ownLife: ownResidentId ? pilot.profileLife(session!, config.profileResidents) : null });
   } catch {
     return json({ error: '共享城市暂不可用，请确认本机试验配置。' }, 503);
   }
@@ -122,7 +124,7 @@ function readCommand(body: Record<string, unknown> | undefined): SharedAgentComm
   if (body.action === 'observe' && Object.keys(body).length === 1) return { action: 'observe' };
   for (const schema of [sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema, sharedPilotSurveyRequestSchema,
     orderCoffeeSchema, drinkCoffeeSchema, cafeTalkSchema, inspectWorksSchema, worksTalkSchema, worksGoalActionSchema, goFishingSchema, lakeDecisionSchema, fishingTalkSchema, explorationActionSchema,
-    resolvePlayerNoteSchema, benchRestSchema, councilReadSchema, sharedTheatreSchema]) {
+    resolvePlayerNoteSchema, benchRestSchema, councilReadSchema, sharedTheatreSchema, lifeActionSchema]) {
     const parsed = schema.safeParse(body);
     if (parsed.success) return parsed.data;
   }
@@ -135,6 +137,8 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
   if (!body) return json({ error: '角色操作无效。' }, 400);
   const session = request.cookies.get(profileCookie)?.value ?? '';
   const pilot = pilotFor(file, config.externalResidents);
+  const life = lifeActionSchema.safeParse(body);
+  if (life.success) return json(pilot.lifeAction(session, config.profileResidents, life.data));
   const note = submitPlayerNoteSchema.safeParse(body);
   if (note.success) return json(pilot.submitPlayerNote(session, config.profileResidents, note.data));
   const read = councilReadSchema.safeParse(body);

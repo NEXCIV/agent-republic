@@ -106,6 +106,17 @@
 .cafeReply span, .cafeReply small { color: #d2c2a2; font-size: 11px; }
 .cafeJoin a { color: #f4d78a; }
 .cafeError { color: #ffb1a7; }
+.lifePanel { padding-top: 12px; border-top: 1px solid var(--stroke); }
+.lifePanel h3 { margin: 0; font-size: 16px; line-height: 24px; color: #f5e5be; }
+.lifeCard { display: grid; gap: 8px; padding: 12px; background: #1f1f1f; border: 1px solid var(--stroke); border-radius: 8px; }
+.lifeCard strong { font-size: 14px; line-height: 20px; }
+.lifeCard p,.lifeMeta { margin: 0; font-size: 14px; line-height: 20px; text-wrap: pretty; }
+.lifeCard small,.lifeSocialOptions small { color: var(--muted); font-size: 12px; line-height: 16px; }
+.lifeCard progress { width: 100%; height: 8px; accent-color: #eac451; }
+.lifeButtons { display: flex; flex-wrap: wrap; gap: 8px; }
+.lifeSocialOptions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.lifeSocialOptions button { width: 100%; white-space: normal; }
+.lifeSocialOptions small { display: block; margin-top: 4px; }
 .catchDialog {
   width: min(416px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 16px;
   color: #f5eddf; background: #181818; border: 1px solid #777054; border-radius: 12px;

@@ -31,6 +31,7 @@ import { coffeeVendorPose, createCoffeeService } from './coffee-service';
 import { WORKS_MANAGER, WORKS_MANAGER_POSITION } from '../../lib/shared-pilot-works';
 import { ANGLER_POSITION, FISHING_LANDING_MS, PIER_ANGLER, fishingPose } from '../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../lib/shared-pilot-exploration';
+import { CITY_SOCIAL_RANGE } from '../../lib/shared-pilot-life';
 import { createStageInstallation } from './theatre-stage-installation';
 import { createNavigation, DESTINATION_FACING, placeAt, type AgentStart, type Connection, type EastRoutes, type Place, type ResidentId, type Visits } from './navigation';
 
@@ -1283,6 +1284,24 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           if (waiting) observedPosition.set(...waiting);
           patrol.observe(poseDt, observedPosition, fishingSpot);
           continue;
+        }
+        const shift = projection?.life.careers[id].shift;
+        if (shift && serverTime >= shift.arrivesAt && serverTime < shift.endsAt) {
+          const face = shift.jobId === 'cafe' ? counter : observedFacing.set(...WORKS_MANAGER_POSITION);
+          const gesture = ((serverTime - shift.arrivesAt) % 5000) < 2300 ? (shift.jobId === 'cafe' ? 'talk' : 'nod') : undefined;
+          patrol.observe(poseDt, observedPosition, face, false, gesture);
+          continue;
+        }
+        const outing = projection?.life.outing;
+        const localSocial = projection?.life.events.filter(event => event.target && (event.residentId === id || event.target === id) &&
+          serverTime >= event.happenedAt && serverTime - event.happenedAt < 3100).at(-1);
+        if ((outing && serverTime >= outing.arriveTogetherAt && serverTime < outing.endsAt) || localSocial) {
+          const peer = projection?.residents.find(candidate => candidate.residentId !== id);
+          if (peer && Math.hypot(peer.position[0] - x, peer.position[2] - z) <= CITY_SOCIAL_RANGE) {
+            patrol.observe(poseDt, observedPosition, observedFacing.set(...peer.position), false,
+              localSocial?.verb === 'greet' ? 'wave' : localSocial?.verb === 'apologize' ? 'nod' : 'talk');
+            continue;
+          }
         }
         const inspection = projection && latestResidentActivity(projection.works.visits, id);
         if (inspection?.stage === 'observing') {

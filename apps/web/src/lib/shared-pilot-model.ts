@@ -18,11 +18,12 @@ import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles'
 import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
+import { CITY_SOCIAL, type LifeAction } from './shared-pilot-life';
 
 export type ModelConfig = { endpoint: URL; model: string; apiKey: string };
 export type ModelObservation = ReturnType<SharedPilotStore['observe']>;
 type Command = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | GoFishing
-  | ExplorationAction | BenchRest | CouncilRead | SharedTheatreAction | LakeDecision;
+  | ExplorationAction | BenchRest | CouncilRead | SharedTheatreAction | LakeDecision | LifeAction;
 type Speech = Pick<Extract<SharedPilotSocialRequest, { text: string }>, 'text' | 'surveyIntent'>;
 type ExplorationChoice = { action: 'exploreSite'; place: ExplorationPlace } | { action: 'exploreArrival'; activity: ExplorationActivity };
 type Choice = { id: string; label: string; command?: Command; speech?: { meetingId: string; surveyIntents: NonNullable<Speech['surveyIntent']>[] };
@@ -206,6 +207,16 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
     { id: 'explore:look', label: '看看这里正在发生什么', exploration: { action: 'exploreArrival', activity: 'look' } },
   ];
   const choices: Choice[] = [{ id: 'wait', label: '休息或等待' }];
+  const shift = observation.life.careers[actor].shift;
+  if (observation.life.outing) return choices;
+  if (shift && shift.stage !== 'completed') {
+    for (const { command, label, reason } of observation.lifeSelf.careerActions) {
+      if (command.action === 'workStep' && !reason) {
+        choices.push({ id: `life:work:${command.step}`, label, command: { ...command, requestId: randomUUID() } });
+      }
+    }
+    return choices;
+  }
   const move = (place: typeof SHARED_PILOT_PLACE_IDS[number], label = `前往${CITY_PLACES[place]}`, id = `move:${place}`) =>
     choices.push({ id, label, command: { action: 'moveTo', destination: { place }, requestId: randomUUID() } });
   const add = (id: string, label: string, command: Command) => choices.push({ id, label, command });
@@ -325,10 +336,21 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   if (!observation.pendingWorksGoal && observation.nearby.some(item => item.kind === 'object' && item.id === BENCH_ID && item.available)) {
     add(`${prefix}rest:bench`, '在附近的咖啡街长椅坐一会儿', { action: 'restAtBench', benchId: BENCH_ID, requestId: randomUUID() });
   }
+  for (const option of [...observation.lifeSelf.careerActions, ...observation.lifeSelf.socialActions]) {
+    const { command, label, reason } = option;
+    if (reason || command.action === 'quitJob' || command.action === 'takeJobLeave') continue;
+    const code = 'jobId' in command ? command.jobId : 'verb' in command ? command.verb : '';
+    add(`life:${command.action}:${code}`, label, { ...command, requestId: randomUUID() });
+  }
   return followUp ? choices.slice(1) : choices;
 }
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
+  const offer = observation.lifeSelf.inbox.find(entry => entry.canAccept);
+  if (offer) return (['accept', 'decline'] as const).map(decision => ({
+    id: `life:reply:${offer.id}:${decision}`, label: `${decision === 'accept' ? '接受' : '婉拒'}${offer.from} 号的「${CITY_SOCIAL[offer.verb]}」`,
+    command: { action: 'socialReply', requestId: randomUUID(), offerId: offer.id, decision },
+  }));
   const choices = availableModelChoices(observation, canAskCafe);
   const pending = observation.playerNotes.find(note => note.status === 'pending');
   if (!pending || observation.pendingWorksGoal || meetingActive(observation.social.meeting) || surveyActive(observation.survey.task)) {
@@ -371,6 +393,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
         ({ fish: LAKE_FISH[row.species].name, bestCm: row.bestCm })),
       lastResult: observation.fishing.visits.filter(visit => visit.residentId === observation.viewerResidentId && visit.result).at(-1)?.result?.text },
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
+    life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
+      relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text) },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
     nearby: observation.nearby,
@@ -393,6 +417,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When exploration.phase is followUp, use the most recent local exchange and the current site state to decide whether to do an available activity here or leave for a different place. Return only {"choice":"the-id"}.',
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
+      'Consider a job that suits your character and take an available shift when appropriate. While working, do an offered work step before waiting. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
       'When fishing, decide from current ripples, how recent they are, and what you have already caught. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },
     { role: 'user', content: JSON.stringify(data) },

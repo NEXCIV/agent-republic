@@ -4,6 +4,7 @@ import { CAFE_BENCH_FRONT, CAFE_COUNTER, type CityPoint } from './cafe-geometry'
 import { safePilotSpeech, type FirstExploration } from './shared-pilot-exploration';
 import type { PlayerNoteRecord } from './shared-pilot-notes';
 import type { TheatreTrial } from './theatre-trial';
+import type { LifeState } from './shared-pilot-life';
 
 type Resident = SharedPilotResidentId;
 type Line = typeof SHARED_PILOT_LINES[number];
@@ -30,6 +31,7 @@ export type SocialState = {
   firstExplorations?: Partial<Record<Resident, FirstExploration>>;
   playerNotes?: Partial<Record<Resident, PlayerNoteRecord[]>>;
   theatre?: TheatreTrial;
+  life?: LifeState;
 };
 
 export const SOCIAL_DWELL_MS = 4000;
