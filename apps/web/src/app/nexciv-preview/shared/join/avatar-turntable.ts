@@ -27,7 +27,7 @@ function disposeScene(root: THREE.Object3D) {
   for (const geometry of geometries) geometry.dispose();
 }
 
-export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () => void) {
+export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () => void, subject: 'resident' | 'fish' = 'resident') {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
   if (!context) throw new Error('WebGL 2 is unavailable');
@@ -35,7 +35,7 @@ export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () =>
   const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = subject === 'fish' ? 1.48 : 1.12;
   canvas.setAttribute('aria-hidden', 'true');
   host.append(canvas);
 
@@ -58,6 +58,7 @@ export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () =>
     new THREE.MeshStandardMaterial({ color: 0x222426, roughness: .82 }),
   ]);
   plinth.position.y = -.039;
+  plinth.visible = subject === 'resident';
   scene.add(plinth);
 
   const loader = new GLTFLoader();
@@ -140,7 +141,7 @@ export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () =>
       if (signal.aborted || ended || lost) { disposeScene(next); return; }
 
       // Sample the game's idle pose so rotating reveals the outfit at rest.
-      const idle = THREE.AnimationClip.findByName(animations, 'Idle');
+      const idle = subject === 'resident' ? THREE.AnimationClip.findByName(animations, 'Idle') : undefined;
       if (idle) {
         const mixer = new THREE.AnimationMixer(next);
         mixer.clipAction(idle).play();
@@ -148,20 +149,21 @@ export function createAvatarTurntable(host: HTMLDivElement, onContextLost: () =>
       }
       next.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(next, true);
-      const height = bounds.max.y - bounds.min.y;
-      if (!Number.isFinite(height) || height <= 0) {
+      const size = bounds.getSize(new THREE.Vector3());
+      const extent = subject === 'fish' ? Math.max(size.x, size.y, size.z) : size.y;
+      if (!Number.isFinite(extent) || extent <= 0) {
         disposeScene(next);
-        throw new Error('Avatar has no visible geometry');
+        throw new Error('Model has no visible geometry');
       }
       const center = bounds.getCenter(new THREE.Vector3());
-      const scale = 1.72 / height;
+      const scale = (subject === 'fish' ? 1.95 : 1.72) / extent;
       const pivot = new THREE.Group();
       pivot.scale.setScalar(scale);
-      pivot.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+      pivot.position.set(-center.x * scale, subject === 'fish' ? .88 - center.y * scale : -bounds.min.y * scale, -center.z * scale);
       pivot.add(next);
       model = pivot;
       character.add(model);
-      character.rotation.y = 0;
+      character.rotation.y = subject === 'fish' && size.z >= size.x ? Math.PI * .43 : 0;
       draw();
       syncLoop();
     },

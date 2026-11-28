@@ -1123,7 +1123,7 @@ export class SharedPilotStore {
     });
   }
 
-  goFishing(credential: string, input: unknown, profileResidents?: readonly SharedPilotResidentId[]) {
+  goFishing(credential: string, input: unknown, profileResidents?: readonly SharedPilotResidentId[], driver?: 'rules' | 'agent') {
     return this.transaction(at => {
       const actor = this.browserOrAgent(credential, at, profileResidents);
       const parsed = goFishingSchema.safeParse(input);
@@ -1133,7 +1133,7 @@ export class SharedPilotStore {
       const previous = this.fishing.find(actor, requestId);
       if (previous) {
         const receipt = this.fishing.receipt(previous);
-        if (receipt.zoneId !== zoneId) throw new SharedPilotError('CONFLICT', '该请求编号已用于另一片水域。');
+        if (receipt.zoneId !== zoneId || Boolean(receipt.driver) !== Boolean(driver)) throw new SharedPilotError('CONFLICT', '该请求编号已用于另一项钓鱼安排。');
         return receipt;
       }
       const social = this.readSocial();
@@ -1148,7 +1148,7 @@ export class SharedPilotStore {
       }
       const [x, , z] = FISHING_WAIT[actor];
       this.beginMove(actor, requestId, 'pier', at, { x, z }, '前往北岸码头钓鱼');
-      this.fishing.insert(this.findReceipt(actor, requestId)!.seq, fishingOutcome(at, actor), zoneId);
+      this.fishing.insert(this.findReceipt(actor, requestId)!.seq, fishingOutcome(at, actor), zoneId, driver);
       this.settle(at);
       return this.fishing.receipt(this.fishing.find(actor, requestId)!);
     });

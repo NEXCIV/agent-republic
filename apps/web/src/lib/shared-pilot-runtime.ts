@@ -121,8 +121,12 @@ export class SharedPilotRuntime {
   goFishing(session: string, residents: readonly SharedPilotResidentId[], command: GoFishing) {
     return this.store.goFishing(session, command, residents);
   }
-  decideFishing(session: string, residents: readonly SharedPilotResidentId[], command: LakeDecision) {
-    return this.store.decideFishing(session, command, residents);
+  delegateFishing(session: string, residents: readonly SharedPilotResidentId[], requestId: string) {
+    const { residentId } = this.authorizedProfile(session, residents);
+    const driver = this.modelRuns.get(residentId)?.active || this.store.profile(session).hasKey ? 'agent' : 'rules';
+    const receipt = this.store.goFishing(session, { action: 'goFishing', requestId, zoneId: 'dock' }, residents, driver);
+    this.start();
+    return receipt;
   }
   claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'>, profileResidents: readonly SharedPilotResidentId[], session: string) {
     const claimed = this.store.claim(profile, profileResidents, session);
@@ -336,10 +340,36 @@ export class SharedPilotRuntime {
     return true;
   }
 
+  private fishingTick(connection: RuleConnection, observation: Observation) {
+    const { fishing, serverTime } = observation;
+    const visit = fishing.visits.find(visit => visit.residentId === connection.residentId && visit.driver === 'rules' && visit.stage !== 'completed');
+    const lake = visit?.lake;
+    if (!visit || !lake?.canChoose || serverTime < lake.pose.fromAt + 1500) return;
+    const cues: Record<string, number> = { '多道鱼影交错': 3, '出现较宽的水纹': 2, '有小鱼掠过': 1, '水面平静': 0 };
+    const score = (spot: typeof fishing.water.spots[number]) => (cues[spot.cue] ?? 0) * 10
+      - (serverTime - spot.observedAt) / 1000 + (spot.zone === (connection.residentId === '01' ? 'reeds' : 'deep') ? 2 : 0);
+    const best = [...fishing.water.spots].sort((a, b) => score(b) - score(a))[0]!;
+    const current = fishing.water.spots.find(spot => spot.id === lake.spotId);
+    const ticket = { requestId: randomUUID(), visitId: visit.id, revision: lake.revision, observedAt: serverTime };
+    const choice: LakeDecision = visit.stage === 'selecting' ? { ...ticket, action: 'lakeCast', spotId: best.id }
+      : current && lake.bite === 'quiet' && best.id !== current.id && score(best) > score(current) + 5
+        ? { ...ticket, action: 'lakeRecast', spotId: best.id } : { ...ticket, action: 'lakeWait' };
+    this.store.decideFishing(connection.token, choice);
+  }
+
   tick() {
     if (this.failure) return;
     const firstObservation = this.observeConnection(this.connections[0]!);
     const external = this.externallyControlled(firstObservation.profiles);
+    const appointment = firstObservation.fishing.visits.find(visit => visit.driver === 'rules' && visit.lake?.canChoose);
+    if (appointment && !this.modelRuns.get(appointment.residentId)?.active) {
+      const connection = this.connections.find(candidate => candidate.residentId === appointment.residentId)!;
+      const observation = connection === this.connections[0] ? firstObservation : this.observeConnection(connection);
+      try { this.fishingTick(connection, observation); }
+      catch (error) {
+        if (!(error instanceof SharedPilotError) || error.code !== 'CONFLICT') throw error;
+      }
+    }
     if (external.size === this.connections.length) {
       // With both residents externally controlled, keep settling accepted actions and deadlines.
       return;

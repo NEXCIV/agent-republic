@@ -6,8 +6,7 @@ import { JOIN_CITY } from '@/lib/site-routes';
 import { COFFEE_MENU, COFFEE_STATUS } from '../../../lib/shared-pilot-cafe';
 import { WORKS_CHECKS, WORKS_STATUS, type WorksCheck } from '../../../lib/shared-pilot-works';
 import { FISHING_STATUS } from '../../../lib/shared-pilot-fishing';
-import { LAKE_FISH, LAKE_FISH_IDS, LAKE_SPOTS, LAKE_ZONES, lakeClockLabel } from '../../../lib/north-lake';
-import type { LakeDecision } from '../../../lib/north-lake-trip';
+import { LAKE_FISH, LAKE_FISH_IDS, LAKE_SPOTS, lakeClockLabel } from '../../../lib/north-lake';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
@@ -29,11 +28,14 @@ const stops = {
   },
 } as const;
 
-export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
+type FishingVisit = SharedPilotView['fishing']['visits'][number];
+
+export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }: {
   kind: keyof typeof stops;
   snapshot: SharedPilotView | null;
   connected: boolean;
   onFollow?: (id: SharedPilotResidentId) => void;
+  onCatch?: (visit: FishingVisit) => void;
 }) {
   const config = stops[kind];
   const atCafe = kind === 'cafe';
@@ -41,13 +43,11 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
   const [profile, setProfile] = useState<SharedPilotProfile | null>();
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<{ question: string; text: string }>();
-  const [choice, setChoice] = useState(atCafe ? 'flat-white' : atPier ? 'dock' : 'entrance-path');
-  const [castChoice, setCastChoice] = useState('');
-  const [pending, setPending] = useState<'chat' | 'order' | 'cast'>();
+  const [choice, setChoice] = useState(atCafe ? 'flat-white' : 'entrance-path');
+  const [pending, setPending] = useState<'chat' | 'order'>();
   const [error, setError] = useState('');
   const [accepted, setAccepted] = useState<number>();
   const retry = useRef<{ choice: string; id: string } | null>(null);
-  const decisionRetry = useRef<{ choice: string; id: string } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void fetch(path, { cache: 'no-store', signal: controller.signal }).then(async response => {
@@ -64,9 +64,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
   const latestInspection = works && profile && latestResidentActivity(works.visits, profile.residentId);
   const latestFishing = fishing && profile && latestResidentActivity(fishing.visits, profile.residentId);
   const lake = atPier ? latestFishing?.lake : undefined;
-  const choosingSpot = latestFishing?.stage === 'selecting';
-  const candidates = fishing?.water.spots.filter(spot => choosingSpot ? spot.zone === latestFishing?.zoneId : spot.id !== lake?.spotId) ?? [];
-  const selectedSpot = candidates.find(spot => spot.id === castChoice) ?? candidates[0];
+  const lastDecision = latestFishing && fishing?.events.filter(event => event.kind === 'FISH_DECISION' && event.id.startsWith(`${latestFishing.id}-`)).at(-1);
   const latest = atCafe ? latestCoffee : atPier ? latestFishing : latestInspection;
   const own = profile && snapshot?.residents.find(resident => resident.residentId === profile.residentId);
   const blockedChecks = new Set(works?.visits.filter(visit => visit.stage !== 'completed').map(visit => visit.checkId));
@@ -97,7 +95,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
       if (order) retry.current = order;
       const payload = !order ? { action: config.questionAction, question: text }
         : atCafe ? { action: 'orderCoffee', requestId: order.id, drink: choice }
-          : atPier ? { action: 'goFishing', requestId: order.id, zoneId: choice }
+          : atPier ? { action: 'delegateFishing', requestId: order.id }
             : { action: 'inspectWorks', requestId: order.id, checkId: choice };
       const response = await fetch(path, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -114,36 +112,8 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
       } else {
         retry.current = null;
         setAccepted(result.acceptedAt + 1);
+        if (atPier && profile) onFollow?.(profile.residentId);
       }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : '连接中断，请重试。');
-    } finally {
-      setPending(undefined);
-    }
-  }
-
-  async function decide(action: LakeDecision['action']) {
-    if (!profile || !snapshot || !connected || pending || held || !latestFishing || !lake?.canChoose) return;
-    const needsSpot = action === 'lakeCast' || action === 'lakeRecast';
-    if (needsSpot && !selectedSpot) return;
-    const decisionKey = `${latestFishing.id}:${lake.revision}:${action}:${needsSpot ? selectedSpot?.id : ''}`;
-    const attempt = decisionRetry.current?.choice === decisionKey ? decisionRetry.current : { choice: decisionKey, id: crypto.randomUUID() };
-    decisionRetry.current = attempt;
-    setError('');
-    setPending('cast');
-    try {
-      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        action, requestId: attempt.id, visitId: latestFishing.id, revision: lake.revision, observedAt: snapshot.serverTime,
-        ...(needsSpot && { spotId: selectedSpot?.id }),
-      }) });
-      const result = await response.json();
-      if (!response.ok) {
-        if (response.status === 401) setProfile(null);
-        if (response.status < 500) decisionRetry.current = null;
-        throw new Error(result.error ?? '未能更新钓鱼安排，请稍后重试。');
-      }
-      decisionRetry.current = null;
-      setAccepted(result.acceptedAt + 1);
     } catch (error) {
       setError(error instanceof Error ? error.message : '连接中断，请重试。');
     } finally {
@@ -163,14 +133,15 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
     </form>
     {answer && <div className={styles.cafeReply} aria-live="polite"><span>你 · {answer.question}</span><p>{answer.text}</p><small>{config.speaker} · 模拟回应</small></div>}
     {profile ? <form className={styles.cafeOrder} onSubmit={event => void send(event, 'order')}>
-      <label htmlFor="npc-choice">{atPier ? `${profile.name} 的出发水域` : `给 ${profile.name} ${config.task}`}</label>
-      <select id="npc-choice" value={choice} onChange={event => setChoice(event.target.value)} disabled={!!pending || (atPier && busy)}>
+      {atPier ? <p>{profile.name} 到码头后会看水选点，自行决定等待、换点或收竿。</p> : <>
+      <label htmlFor="npc-choice">给 {profile.name} {config.task}</label>
+      <select id="npc-choice" value={choice} onChange={event => setChoice(event.target.value)} disabled={!!pending}>
         {atCafe ? Object.entries(COFFEE_MENU).map(([id, label]) => <option value={id} key={id}>{label}</option>)
-          : atPier ? Object.entries(LAKE_ZONES).map(([id, zone]) => <option value={id} key={id}>{zone.name}</option>)
           : Object.values(WORKS_CHECKS).map(({ checkId, label }) => <option value={checkId} key={checkId} disabled={blockedChecks.has(checkId)}>
             {label}{blockedChecks.has(checkId) ? ' · 已安排' : ''}
           </option>)}
       </select>
+      </>}
       <button type="submit" disabled={!connected || !!pending || busy}>{pending === 'order' ? '提交中' : config.submit}</button>
       {orderStatus && <p role="status" data-coffee-stage={atCafe ? latest?.stage : undefined}
         data-inspection-stage={kind === 'works' ? latest?.stage : undefined}
@@ -179,17 +150,10 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
       {atPier && lake && latestFishing?.stage === 'fishing' && <small>
         {lake.spotId && LAKE_SPOTS[lake.spotId].name} · 已等 {Math.floor(lake.elapsedMs / 1000)} 秒 · {lake.bite === 'bite' ? '鱼已上钩' : lake.bite === 'nibble' ? '浮漂轻晃' : '浮漂平稳'}
       </small>}
-      {atPier && lake?.canChoose && <>
-        <label htmlFor="lake-spot">{choosingSpot ? '选择落点' : '等鱼或换个落点'}</label>
-        <select id="lake-spot" value={selectedSpot?.id ?? ''} onChange={event => setCastChoice(event.target.value)} disabled={!!pending || held}>
-          {candidates.map(spot => <option value={spot.id} key={spot.id}>{spot.name} · {spot.cue}</option>)}
-        </select>
-        <button type="button" disabled={!connected || !!pending || held || !selectedSpot} onClick={() => void decide(choosingSpot ? 'lakeCast' : 'lakeRecast')}>
-          {pending === 'cast' ? '提交中' : choosingSpot ? '抛竿' : '换点抛竿'}
-        </button>
-        {!choosingSpot && <button type="button" disabled={!connected || !!pending || held} onClick={() => void decide('lakeWait')}>再等一会儿</button>}
-        <button type="button" disabled={!connected || !!pending || held} onClick={() => void decide('lakeStop')}>{choosingSpot ? '离开钓位' : '收竿'}</button>
-      </>}
+      {atPier && latestFishing?.stage === 'selecting' && <small>
+        {latestFishing.driver === 'rules' ? '内置规则 Agent 正在观察鱼情' : '等待接入的 Agent 提交选点决定'}
+      </small>}
+      {atPier && lastDecision && <small>{lastDecision.text}</small>}
       {kind === 'works' && latestInspection?.report && <div className={styles.cafeReply} aria-label="巡查记录">
         <p>{latestInspection.report.text}</p>
         <small>X {latestInspection.position[0].toFixed(2)} · Z {latestInspection.position[2].toFixed(2)} · <time
@@ -203,6 +167,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow }: {
           {new Date(latestFishing.result.recordedAt).toLocaleTimeString('zh-CN', { hour12: false })}
         </time> · 模拟记录</small>
       </div>}
+      {atPier && latestFishing?.released && onCatch && <button type="button" className={styles.npcFollow} onClick={() => onCatch(latestFishing)}>查看渔获</button>}
     </form> : profile === null && <p className={styles.cafeJoin}><Link href={JOIN_CITY}>创建你的居民</Link>后，就能{config.join}。</p>}
     {atPier && fishing && <details className={styles.cafeReply}>
       <summary>北岸鱼情 · {fishing.water.cityClock}</summary>

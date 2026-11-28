@@ -75,7 +75,7 @@ serveStdio(() => {
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {
-    description: '以授权居民行动。goFishing 可指定 zoneId，抵达后从 fishing.water.spots 和自己的 fishing.visits 选择 lakeCast、lakeWait、lakeRecast 或 lakeStop。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。',
+    description: '以授权居民行动。网页交办钓鱼时，在自己的 fishing.visits 中读取钓局，到场后按 fishing.water.spots 的鱼情从九个落点选一处。自行发起 goFishing 时可指定 zoneId。用 lakeCast 选点，lakeWait、lakeRecast 或 lakeStop 处理等鱼阶段。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。',
     inputSchema: z.strictObject({ command: action }), annotations: { destructiveHint: false, openWorldHint: false },
   }, ({ command }) => send('requestId' in command ? { ...command, requestId: command.requestId ?? randomUUID() }
     : command.action === 'drinkCoffee' || command.action.endsWith('WorksGoal') ? command : { ...command, requestId: randomUUID() }));

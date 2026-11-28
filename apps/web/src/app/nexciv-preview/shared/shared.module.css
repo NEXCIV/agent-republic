@@ -106,3 +106,26 @@
 .cafeReply span, .cafeReply small { color: #d2c2a2; font-size: 11px; }
 .cafeJoin a { color: #f4d78a; }
 .cafeError { color: #ffb1a7; }
+.catchDialog {
+  width: min(416px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 16px;
+  color: #f5eddf; background: #181818; border: 1px solid #777054; border-radius: 12px;
+  box-shadow: 0 16px 48px #0009; overflow: auto;
+}
+.catchDialog[open] { animation: catchAppear 200ms cubic-bezier(.23, 1, .32, 1) both; }
+.catchDialog::backdrop { background: #0a0c0f80; }
+@keyframes catchAppear { from { opacity: 0; transform: scale(.97); } }
+.catchHeader { margin-bottom: 12px; }
+.catchHeader p { margin: 0 0 4px; color: #dbc58f; font-size: 12px; line-height: 16px; }
+.catchHeader h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 650; text-wrap: balance; }
+.catchStage { position: relative; height: min(224px, 38vh); background: #272727; border-radius: 8px; }
+.catchStage > div { position: absolute; inset: 0; overflow: hidden; }
+.catchStage canvas { display: block; width: 100%; height: 100%; }
+.catchStage > span { position: absolute; inset: 0; display: grid; place-items: center; color: #c6c0b3; font-size: 14px; }
+.catchStats { margin: 12px 0; display: flex; justify-content: space-between; align-items: center; }
+.catchStats strong { font-size: 24px; line-height: 32px; font-variant-numeric: tabular-nums; }
+.catchStats small,.catchStats > span { font-size: 14px; line-height: 20px; color: #d3c9b5; }
+.catchDialog button { width: 100%; padding: 8px 12px; border: 1px solid #d0aa36; border-radius: 6px; background: #f0b90b; color: #17140b; font: inherit; font-size: 14px; line-height: 20px; font-weight: 650; cursor: pointer; }
+.catchDialog button:hover { background: #ffd054; }
+.catchDialog button:focus-visible { outline: 2px solid #f5eddf; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .catchDialog[open] { animation-name: catchFade; } }
+@keyframes catchFade { from { opacity: 0; } }

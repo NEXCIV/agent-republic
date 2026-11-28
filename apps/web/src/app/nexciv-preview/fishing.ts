@@ -191,7 +191,7 @@ export function createFishingGear() {
       const back = phase === 'casting' && moving ? smoothstep(progress, 0, 0.33) * (1 - smoothstep(progress, 0.33, 0.58)) : 0;
       const flick = phase === 'casting' && moving ? smoothstep(progress, 0.40, 0.58) * (1 - smoothstep(progress, 0.58, 0.99)) : 0;
       const retrieve = phase === 'reeling' ? smoothstep(progress, 0, 0.94) : phase === 'landing' ? 1 : 0;
-      const lower = phase === 'landing' && moving ? smoothstep(progress, 0.40, 1) : 0;
+      const lower = phase === 'landing' && moving ? smoothstep(progress, cast?.lengthCm ? 0.70 : 0.40, 1) : 0;
       const lift = retrieve * (1 - lower);
       const ready = phase === 'fishing' ? smoothstep(progress, 0.90, 1)
         : phase === 'casting' ? 0 : 1 - lower;
@@ -199,7 +199,7 @@ export function createFishingGear() {
         ? Math.sin(Math.PI * progress) * Math.sin(2 * Math.PI * progress) * 0.11 : 0;
       const tug = moving && phase === 'reeling' && cast?.pull
         ? 0.006 * cast.pull * Math.sin(progress * Math.PI * 7) * Math.sin(progress * Math.PI) : 0;
-      const angle = 0.28 + back * 1.78 - flick * 0.32 + lift * 0.22 + emptyFlick + tug;
+      const angle = 0.28 + back * 1.78 - flick * 0.32 + lift * (cast?.lengthCm ? 0.48 : 0.22) + emptyFlick + tug;
       aimGrip(actor, angle * 0.51 + 0.14);
       arms.right.shoulder.getWorldPosition(target);
       target.add(scratch.set(-0.007 - 0.13 * back + 0.070 * ready + 0.023 * lift,
@@ -226,7 +226,7 @@ export function createFishingGear() {
         solveArm(arms.left, actor, 1, supportWeight);
       }
 
-      broughtIn.copy(tip).add(scratch.set(0.11, -0.65, 0));
+      broughtIn.copy(tip).add(scratch.set(0.11, cast?.lengthCm ? -0.28 : -0.65, 0));
       const bobEnvelope = phase === 'fishing' && moving ? Math.sin(Math.PI * progress) ** 2 : 0;
       const bob = cast?.bite === 'bite' ? -0.15 : cast?.bite === 'nibble' && moving
         ? -0.064 * Math.sin((cast.elapsedMs ?? 0) / 246) ** 2 : bobEnvelope * 0.026 * Math.sin(progress * 23);
@@ -241,14 +241,16 @@ export function createFishingGear() {
 
       hook.position.copy(float.position);
       hook.visible = (phase === 'reeling' || phase === 'landing') && float.position.y > water.y + 0.13;
-      const falling = phase === 'landing' && moving ? smoothstep(progress, 0.26, 0.80) : 0;
+      const releaseFrom = cast?.lengthCm ? 0.70 : 0.26;
+      const falling = phase === 'landing' && moving ? smoothstep(progress, releaseFrom, cast?.lengthCm ? 0.91 : 0.80) : 0;
       fish.visible = outcome === 'released' && hook.visible && falling < 0.995;
       fish.position.copy(hook.position).lerp(releasePosition, falling);
       fish.rotation.set(0.15, 2.8, moving ? 0.18 * (1 - falling) * Math.sin(progress * 33) : 0);
       fish.scale.setScalar((cast?.lengthCm ?? 40) / 40);
-      ripple.visible = outcome === 'released' && phase === 'landing' && moving && progress >= 0.67;
+      const splashAt = cast?.lengthCm ? 0.86 : 0.67;
+      ripple.visible = outcome === 'released' && phase === 'landing' && moving && progress >= splashAt;
       if (ripple.visible) {
-        const spread = smoothstep(progress, 0.67, 1);
+        const spread = smoothstep(progress, splashAt, 1);
         ripple.position.copy(releasePosition);
         ripple.position.y += 0.038;
         ripple.scale.setScalar(lerp(0.15, 0.59, spread));

@@ -1653,10 +1653,13 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       const fishingFrame = fishingVisit ? pierFrame : 0;
       const castTarget = fishingVisit && fishingVisit.lake?.pose.target;
       const castDistance = castTarget ? Math.hypot(castTarget[0] - feet.x, castTarget[2] - feet.z) : 0;
+      const showCatch = fishingVisit && fishingVisit.stage === 'landing' && fishingVisit.landingOutcome === 'released';
+      const catchZoom = showCatch ? fishingFrame : 0;
       if (fishingFrame) {
-        aim.x += (castTarget ? (castTarget[0] - feet.x) * 0.34 : 0.9) * fishingFrame;
-        if (castTarget) aim.z += (castTarget[2] - feet.z) * 0.34 * fishingFrame;
-        aim.y -= 0.68 * fishingFrame;
+        const aimFactor = THREE.MathUtils.lerp(0.34, Math.min(0.42, 1.3 / Math.max(1, castDistance)), catchZoom);
+        aim.x += (castTarget ? (castTarget[0] - feet.x) * aimFactor : 0.9) * fishingFrame;
+        if (castTarget) aim.z += (castTarget[2] - feet.z) * aimFactor * fishingFrame;
+        aim.y += (-0.68 + 0.82 * catchZoom) * fishingFrame;
       }
       const yaw = followYaw + (sharedPair ? (surveyPair ? -1.85 : -2.65)
         : THREE.MathUtils.lerp(THREE.MathUtils.lerp(entranceYaw, followed === '02' ? 1.17 : 0.85, shoreFrame), -2.18, fishingFrame));
@@ -1667,7 +1670,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         * (1 - THREE.MathUtils.smoothstep(feet.z, -50, -43));
       const pitch = sharedPair ? (surveyPair ? .53 : Math.min(.65, followPitch)) : Math.min(1.3, followPitch + 0.32 * Math.max(plazaEdge, northCrossing, forumFrame)
         - 0.12 * greetingFraming - 0.07 * residenceFrame - 0.20 * hallFrame - 0.11 * shoreFrame);
-      let framedDistance = THREE.MathUtils.lerp(distance, Math.max(distance, 7.5, castDistance * 0.9 + 3), fishingFrame);
+      const castFraming = THREE.MathUtils.lerp(Math.max(distance, 7.5, castDistance * 0.9 + 3), Math.min(distance, 5.7), catchZoom);
+      let framedDistance = THREE.MathUtils.lerp(distance, castFraming, fishingFrame);
       let framedYaw = yaw;
       let framedPitch = pitch;
       let target = aim;

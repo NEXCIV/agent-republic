@@ -231,7 +231,7 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
       const ticket = { visitId: fishingVisit.id, revision: lake.revision, observedAt: at };
       const selecting = fishingVisit.stage === 'selecting';
       for (const spot of fishing.water.spots) {
-        if (selecting ? spot.zone !== fishingVisit.zoneId : spot.id === lake.spotId) continue;
+        if (selecting ? !fishingVisit.driver && spot.zone !== fishingVisit.zoneId : spot.id === lake.spotId) continue;
         const action = selecting ? 'lakeCast' : 'lakeRecast';
         add(`${fishingVisit.id}:${action}:${spot.id}`, `${selecting ? '抛到' : '收线换到'}${LAKE_ZONES[spot.zone].name} · ${spot.name}，${spot.cue}`,
           { ...ticket, requestId: randomUUID(), action, spotId: spot.id });

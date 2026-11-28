@@ -21,12 +21,13 @@ export const FISHING_TIMING = { approach, cast, wait, reel, leave, total: approa
 const provenance = { mode: 'DEMO', provenance: SHARED_PILOT_PROVENANCE } as const;
 const resultText = { released: '钓到一条小鱼，解钩后放回湖里。', noCatch: '这一竿没有钓到鱼，已收竿。' } as const;
 type Result = keyof typeof resultText;
-export type FishingStage = 'travelling' | 'queued' | 'approaching' | 'selecting' | 'changing' | 'casting' | 'fishing' | 'reeling' | 'leaving' | 'completed';
+export type FishingStage = 'travelling' | 'queued' | 'approaching' | 'selecting' | 'changing' | 'casting' | 'fishing' | 'reeling' | 'landing' | 'leaving' | 'completed';
 export const FISHING_STATUS: Record<FishingStage, string> = {
   travelling: '前往北岸码头', queued: '在码头等钓位', approaching: '走向钓位', selecting: '正在看水选点', changing: '正在换落点',
-  casting: '抛竿', fishing: '看浮漂等鱼', reeling: '收竿', leaving: '收好钓具', completed: '钓鱼结束',
+  casting: '抛竿', fishing: '看浮漂等鱼', reeling: '收线', landing: '提鱼出水', leaving: '收好钓具', completed: '钓鱼结束',
 };
 export const goFishingSchema = z.object({ action: z.literal('goFishing'), requestId: sharedPilotMoveRequestSchema.shape.requestId, zoneId: lakeZoneSchema.optional() }).strict();
+export const delegateFishingSchema = goFishingSchema.pick({ requestId: true }).extend({ action: z.literal('delegateFishing') }).strict();
 export const fishingTalkSchema = z.object({
   action: z.literal('fishingTalk'), question: sharedPilotSpeechSchema.refine(text => !/[\p{Cc}\p{Cf}]/u.test(text)),
 }).strict();
@@ -124,15 +125,15 @@ export class FishingVisits {
     return rows.some(row => (rowEnd(row) ?? Infinity) > at);
   }
 
-  insert(movement: number, result: Result, zone?: LakeZone) {
+  insert(movement: number, result: Result, zone?: LakeZone, driver?: LakeTrip['driver']) {
     this.db.prepare('INSERT INTO shared_pilot_fishing (movement_seq,result,lake_json) VALUES (?,?,?)')
-      .run(movement, zone ? 'noCatch' : result, zone ? JSON.stringify({ zone, decisions: [] } satisfies LakeTrip) : null);
+      .run(movement, zone ? 'noCatch' : result, zone ? JSON.stringify({ zone, driver, decisions: [] } satisfies LakeTrip) : null);
   }
 
   receipt(row: Row) {
     const lake = lakeOf(row);
     return { ...provenance, action: 'goFishing' as const, requestId: row.request_id, residentId: row.resident_id,
-      acceptedAt: row.started_at, arrivesAt: row.arrives_at, ...(lake && { zoneId: lake.zone }) };
+      acceptedAt: row.started_at, arrivesAt: row.arrives_at, ...(lake && { zoneId: lake.zone, driver: lake.driver }) };
   }
 
   decide(actor: Resident, input: LakeDecision, at: number) {
@@ -172,7 +173,7 @@ export class FishingVisits {
       const lake = lakeOf(row);
       const view = lake && startsAt !== null ? lakeTripView(lake, startsAt, FISHING_WAIT[row.resident_id], at) : null;
       const endsAt = view ? (view.pose.stage === 'completed' ? view.endsAt : null) : rowEnd(row, lake);
-      const stageAt = view ? view.pose.stage === 'landing' ? 'leaving' : view.pose.stage : null;
+      const stageAt = view?.pose.stage;
       const stage: FishingStage = at < row.arrives_at ? 'travelling' : startsAt === null || at < startsAt ? 'queued'
         : stageAt ?? (at >= endsAt! ? 'completed' : phaseAt(at - startsAt).stage);
       const landingAt = startsAt === null ? null : startsAt + approach + cast + wait + reel;
@@ -185,7 +186,7 @@ export class FishingVisits {
           recordedAt: view.endsAt, fish: caught && !caught.escaped ? caught : null, spotId: lake.attempt?.spotId }
         : { outcome: row.result, text: resultText[row.result], recordedAt: endsAt!, fish: null, spotId: undefined };
       return { id: `fishing-${row.movement_seq}`, residentId: row.resident_id, stage, startsAt, endsAt,
-        zoneId: lake?.zone,
+        zoneId: lake?.zone, driver: lake?.driver, released: view?.released ?? null,
         lake: view && lake ? { pose: view.pose, bite: view.bite, elapsedMs: view.elapsedMs, canChoose: view.canChoose,
           revision: lake.decisions.length, fish: caught ?? null, spotId: lake.attempt?.spotId,
           fightPull: view.pose.stage === 'reeling' && view.caught ? LAKE_FISH[view.caught.species].pull : undefined } : null,

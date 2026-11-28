@@ -24,6 +24,7 @@ import { WORKS_MANAGER, WORKS_STATUS } from '../../../lib/shared-pilot-works';
 import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
+import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 
 type ResidentId = '01' | '02';
@@ -39,6 +40,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const world = useRef<WalkController | null>(null);
   const latest = useRef<SharedCitySnapshot | null>(null);
   const [snapshot, setSnapshot] = useState<SharedCitySnapshot | null>(null);
+  const [catchDisplay, setCatchDisplay] = useState<{ id: string; reward: LakeReward } | null>(null);
+  const lastCatch = useRef('');
   const [status, setStatus] = useState<'connecting' | 'live' | 'stale'>('connecting');
   const [message, setMessage] = useState('');
   const [view, setView] = useState<CameraView>('overview');
@@ -134,6 +137,18 @@ export function SharedCity({ children }: { children: ReactNode }) {
         latest.current = result;
         world.current?.syncShared(result, result.ownResidentId);
         setSnapshot(result);
+        const visit = !joining && result.ownResidentId && result.fishing.visits.filter(candidate =>
+          candidate.residentId === result.ownResidentId && candidate.released && result.serverTime - candidate.released.releasedAt < 18000).at(-1);
+        if (visit && visit.released && visit.id !== lastCatch.current) {
+          lastCatch.current = visit.id;
+          const key = `nexciv:last-lake-catch:${result.ownResidentId}`;
+          let seen = false;
+          try {
+            seen = sessionStorage.getItem(key) === `${visit.id}:${visit.released.releasedAt}`;
+            sessionStorage.setItem(key, `${visit.id}:${visit.released.releasedAt}`);
+          } catch { /* Keep in-page deduplication if storage is unavailable. */ }
+          if (!seen) setCatchDisplay({ id: visit.id, reward: visit.released });
+        }
         setStatus('live');
         setMessage('');
       } catch (error) {
@@ -146,7 +161,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, []);
+  }, [joining]);
 
   useEffect(() => {
     const host = viewport.current;
@@ -302,13 +317,16 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {selectedWorksManager && <SharedNpcPanel key="works" kind="works" snapshot={snapshot} connected={status === 'live'}
           onFollow={live3d && ownResident ? followOwn : undefined} />}
         {selectedAngler && <SharedNpcPanel key="fishing" kind="fishing" snapshot={snapshot} connected={status === 'live'}
-          onFollow={live3d && ownResident ? followOwn : undefined} />}
+          onFollow={live3d && ownResident ? id => { closeExplorer(); followOwn(id); } : undefined} onCatch={visit => {
+            if (visit.released && visit.residentId === ownResident) setCatchDisplay({ id: visit.id, reward: visit.released });
+          }} />}
         {selection?.kind === 'building' && selection.id === 'works' && <WorksSitePanel
           snapshot={snapshot} ownResident={ownResident} connected={status === 'live'}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
         {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
       </CityExplorer>
+      {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}
       <aside id="shared-city-activity" className={styles.journal} aria-label="实时城市动态" hidden={panel !== 'activity'}>
         {exploration.length > 0 && <section className={styles.meeting} aria-label="居民初次探索">
           <div className={styles.panelHead}><h2>居民初次探索</h2><small>AI 模拟</small></div>

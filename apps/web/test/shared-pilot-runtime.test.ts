@@ -5,9 +5,48 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { SharedPilotRuntime } from '../src/lib/shared-pilot-runtime';
+import { modelChoices } from '../src/lib/shared-pilot-model';
+import type { SharedPilotStore } from '../src/lib/shared-pilot-store';
 import { GET, POST } from '../src/app/api/nexciv-preview/shared/route';
 
 describe.skipIf(!process.getBuiltinModule?.('node:sqlite'))('two connected rule agents in a shared local city', () => {
+  it.each(['rules', 'agent'] as const)('hands one fishing request to the %s driver and preserves the assignment on retry', driver => {
+    const folder = mkdtempSync(join(tmpdir(), 'nexciv-fishing-goal-'));
+    const file = join(folder, 'city.sqlite');
+    let at = 100_000;
+    let runtime = new SharedPilotRuntime(file, () => at, false);
+    try {
+      const ids = ['01'] as const;
+      const { session } = runtime.claimProfile({ name: '小满', avatar: 'citizen' }, ids, '');
+      const key = driver === 'agent' ? runtime.setProfileKey(session, true, ids).key! : null;
+      const request = randomUUID();
+      expect(() => runtime.delegateFishing('', ids, request)).toThrow(expect.objectContaining({ code: 'AUTH_REQUIRED' }));
+      const receipt = runtime.delegateFishing(session, ids, request);
+      expect(runtime.delegateFishing(session, ids, request)).toEqual(receipt);
+      expect(receipt.driver).toBe(driver);
+      runtime.close();
+      runtime = new SharedPilotRuntime(file, () => at, false);
+      at = receipt.arrivesAt + 5000;
+      runtime.tick();
+      const first = runtime.snapshot().fishing;
+      const visit = first.visits.at(-1)!;
+      expect(first.visits).toHaveLength(1);
+      if (!key) {
+        expect(visit.lake?.revision).toBe(1);
+        expect(first.events.some(event => event.kind === 'FISH_DECISION')).toBe(true);
+      } else {
+        expect(visit).toMatchObject({ stage: 'selecting', lake: { revision: 0 } });
+        const observe = () => runtime.actWithProfileKey(key, ids, { action: 'observe' }) as ReturnType<SharedPilotStore['observe']>;
+        const choices = modelChoices(observe()).map(choice => choice.command).filter(command => command?.action === 'lakeCast');
+        expect(choices).toHaveLength(9);
+        runtime.actWithProfileKey(key, ids, choices.find(command => command.spotId === 'deep-base')!);
+        expect(observe().fishing.visits.at(-1)).toMatchObject({ stage: 'changing', lake: { revision: 1, spotId: 'deep-base' } });
+      }
+    } finally {
+      runtime.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
   it('reserves 02 for an authorized external agent and rejects a browser, caller-supplied identity, or a wrong key', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'nexciv-shared-mcp-'));
     const key = randomBytes(32).toString('base64url');

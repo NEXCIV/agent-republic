@@ -67,10 +67,18 @@ it('uses current water observations, records one randomized length per catch, an
         expect(() => store.decideFishing(first, { ...cast, observedAt: now - 45001 })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
         const receipt = store.decideFishing(first, cast);
         expect(store.observe(first).fishing.visits.at(-1)).toMatchObject({ stage: 'casting', result: null, lake: { fish: null, canChoose: false } });
-        now += 56000;
-        const done = store.observe(first).fishing;
         const [min, max] = LAKE_FISH[selectedSpecies].size;
         const lengthCm = min + sample % (max - min + 1);
+        const liftAt = target.hit!.at + 4800;
+        now = liftAt + 2000;
+        expect(store.observe(first).fishing.visits.at(-1)).toMatchObject({ stage: 'landing', landingOutcome: 'released',
+          lake: { fish: { species: selectedSpecies, lengthCm } }, released: null, result: null });
+        now = liftAt + 3400;
+        expect(store.observe(first).fishing.visits.at(-1)).toMatchObject({ stage: 'leaving', released: {
+          fish: { species: selectedSpecies, lengthCm }, spotId: target.spot, releasedAt: now,
+        }, result: null });
+        now += 3600;
+        const done = store.observe(first).fishing;
         expect(done.visits.at(-1)?.result).toMatchObject({ outcome: 'released', fish: { species: selectedSpecies, lengthCm }, spotId: target.spot });
         expect(done.events.filter(event => event.kind === 'FISH_CAST' && event.id.startsWith(visit.id + '-'))).toHaveLength(1);
         expect(store.decideFishing(first, cast)).toEqual(receipt);
