@@ -1,11 +1,15 @@
 import { SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
+import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
 export const CITY_JOBS = {
-  cafe: { title: '咖啡摊店员', place: 'cafe', workplace: '咖啡街', description: '协助备杯、整理柜台和核对点单。', duration: 24_000,
-    tasks: ['清点杯具', '核对当班点单'] },
+  cafe: { title: '咖啡摊店员', place: 'cafe', workplace: '咖啡街', description: '整理柜台，按顾客点单制作咖啡。', duration: 38_000,
+    tasks: ['清点杯具', '整理柜台'] },
   works: { title: '建设中心见习员', place: 'works', workplace: '公共建设中心', description: '核对现场清单并整理当班巡查记录。', duration: 32_000,
     tasks: ['复核入口动线', '登记当班交接'] },
+  market: { title: '市集店员', place: 'cafe', workplace: '街角市集', description: '看货架余量，决定当班先补哪种货。', duration: 32_000, tasks: [] },
+  pier: { title: '码头巡护员', place: 'pier', workplace: '北岸码头', description: '巡查水纹和钓位，给其他居民留下选点建议。', duration: 32_000, tasks: [] },
+  theatre: { title: '剧场场务', place: 'forum', workplace: '社区剧场', description: '按现场进度发布排期、到场简报或散场记录。', duration: 32_000, tasks: [] },
 } as const;
 export const CITY_SOCIAL = {
   greet: '打招呼', coffee: '请喝咖啡', gift: '送城市明信片', invite: '约在咖啡街见面',
@@ -13,7 +17,7 @@ export const CITY_SOCIAL = {
 } as const;
 
 type Resident = SharedPilotResidentId;
-const jobSchema = z.enum(['cafe', 'works']);
+const jobSchema = z.enum(['cafe', 'works', 'market', 'pier', 'theatre']);
 const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']);
 const targetSchema = z.enum(SHARED_PILOT_RESIDENT_IDS);
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
@@ -21,6 +25,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('applyJob'), requestId, jobId: jobSchema }).strict(),
   z.object({ action: z.literal('startShift'), requestId }).strict(),
   z.object({ action: z.literal('workStep'), requestId, step: z.union([z.literal(0), z.literal(1)]) }).strict(),
+  z.object({ action: z.literal('workShift'), requestId, task: workTaskSchema }).strict(),
   z.object({ action: z.literal('takeJobLeave'), requestId }).strict(),
   z.object({ action: z.literal('quitJob'), requestId }).strict(),
   z.object({ action: z.literal('socialOffer'), requestId, verb: verbSchema, target: targetSchema }).strict(),
@@ -28,10 +33,10 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
 ]);
 export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
-type JobId = z.infer<typeof jobSchema>;
+export type JobId = z.infer<typeof jobSchema>;
 type SocialVerb = z.infer<typeof verbSchema>;
-type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number };
-type Career = { jobId?: JobId; experience: Record<JobId, number>; performance: Record<JobId, number>; readyAt: number; shift?: Shift };
+type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number; tasksDone?: string[] };
+type Career = { jobId?: JobId; experience: Partial<Record<JobId, number>>; performance: Partial<Record<JobId, number>>; readyAt: number; shift?: Shift };
 type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
 type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
@@ -45,6 +50,7 @@ export type LifeState = {
   careers: Record<Resident, Career>; relationships: Record<Resident, Relationship>; offers: Offer[]; events: LifeEvent[];
   contacts: Partial<Record<`${Resident}:${SocialVerb}`, number>>;
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
+  workplaces?: WorkplaceState;
 };
 export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean };
 export const CITY_SOCIAL_RANGE = 12;
@@ -102,8 +108,8 @@ export function advanceLife(life: LifeState, at: number) {
     const shift = career.shift;
     if (!shift || shift.recorded || at < shift.endsAt) continue;
     shift.recorded = true;
-    career.experience[shift.jobId]++;
-    career.performance[shift.jobId] += shift.nextStep;
+    career.experience[shift.jobId] = (career.experience[shift.jobId] ?? 0) + 1;
+    career.performance[shift.jobId] = (career.performance[shift.jobId] ?? 0) + shift.nextStep + (shift.tasksDone?.length ?? 0);
     career.readyAt = shift.endsAt + SHIFT_BREAK;
     log(life, { residentId: id, happenedAt: shift.endsAt,
       kind: 'SHIFT_FINISHED', text: `${id} 号完成了一班${CITY_JOBS[shift.jobId].title}的工作。` });
@@ -135,18 +141,27 @@ function socialIssue(life: LifeState, actor: Resident, verb: SocialVerb, at: num
 }
 
 function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
-  return shift && at >= shift.arrivesAt + step * 9000 && at < shift.endsAt && shift.nextStep === step;
+  return shift && CITY_JOBS[shift.jobId].tasks.length > step && at >= shift.arrivesAt + step * 9000 && at < shift.endsAt && shift.nextStep === step;
 }
 
-export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext) {
+function availableWork(life: LifeState, shift: Shift, at: number, input?: WorkplaceInput) {
+  if (at < shift.arrivesAt || at >= shift.endsAt || (shift.jobId !== 'cafe' && shift.tasksDone?.length)) return [];
+  return workTasks(shift.jobId, life.workplaces, at, input).filter(({ task }) => !shift.tasksDone?.includes(workTaskId(task)));
+}
+
+export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
   const career = life.careers[actor];
   const peer = otherResident(actor);
   const shift = career.shift;
-  const steps = shift && at >= shift.arrivesAt && at < shift.endsAt ? ([0, 1] as const).map(step => ({
-    label: CITY_JOBS[shift.jobId].tasks[step], command: { action: 'workStep' as const, step },
+  const work = shift && at >= shift.arrivesAt && at < shift.endsAt;
+  const steps = work ? ([0, 1] as const).slice(0, CITY_JOBS[shift.jobId].tasks.length).map(step => ({
+    label: CITY_JOBS[shift.jobId].tasks[step]!, command: { action: 'workStep' as const, step },
     reason: shift.nextStep > step ? '已登记' : canWorkStep(shift, step, at) ? undefined : '等待当前步骤',
   })) : undefined;
-  const careerActions: { label: string; command: LifeIntent; reason?: string }[] = steps ?? (career.jobId ? [
+  const careerActions: { label: string; command: LifeIntent; reason?: string }[] = work ? [
+    ...availableWork(life, shift, at, input).map(({ task, label }) => ({ label, command: { action: 'workShift' as const, task } })),
+    ...(steps ?? []),
+  ] : (career.jobId ? [
     { label: '去上班', command: { action: 'startShift' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt ? '还没到下一班。' : undefined },
     { label: '请假', command: { action: 'takeJobLeave' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt - SHIFT_BREAK ? '已经请假。' : undefined },
     { label: '辞职', command: { action: 'quitJob' }, reason: activeShift(life, actor, at) ? '请先结束当班工作。' : undefined },
@@ -156,12 +171,13 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
   return { careerActions, socialActions };
 }
 
-type Effects = { start: (job: JobId) => number; coffee: () => void; help: () => void; meet: () => number; newId: () => string };
+type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
+  help: () => void; meet: () => number; newId: () => string };
 export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
 
-export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects) {
+export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput) {
   const previous = life.receipts[actor][action.requestId];
   const hash = JSON.stringify(action);
   if (previous) {
@@ -192,6 +208,25 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (!shift || !canWorkStep(shift, action.step, at)) throw new LifeActionError('CONFLICT', '这项工作还未开始或已经完成。');
       shift.nextStep++;
       log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号完成「${CITY_JOBS[shift.jobId].tasks[action.step]}」。` });
+      break;
+    }
+    case 'workShift': {
+      const shift = career.shift;
+      const id = workTaskId(action.task);
+      if (!shift || !availableWork(life, shift, at, input).some(({ task }) => workTaskId(task) === id)) {
+        throw new LifeActionError('CONFLICT', '这项工作已经处理或现场状态已变化，请重新查看当班安排。');
+      }
+      const task = action.task;
+      let result: string;
+      if (task.kind === 'coffee') {
+        const drink = effects.prepareCoffee(task.orderId);
+        if (!drink) throw new LifeActionError('CONFLICT', '这笔咖啡订单已处理。');
+        result = `接手制作了顾客的${drink}`;
+      } else {
+        result = recordWork(life.workplaces ??= {}, task, at, input);
+      }
+      (shift.tasksDone ??= []).push(id);
+      log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号${result}${result.endsWith('。') ? '' : '。'}` });
       break;
     }
     case 'takeJobLeave':
@@ -245,18 +280,19 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
 export function lifeProjection(life: LifeState, at: number) {
   const career = (id: Resident) => {
     const { jobId, readyAt, shift, experience, performance } = life.careers[id];
-    const xp = jobId ? experience[jobId] : 0;
-    return { jobId, readyAt, experience: xp, completedTasks: jobId ? performance[jobId] : 0, rank: jobId ? ranked(xp) : undefined,
+    const xp = jobId ? experience[jobId] ?? 0 : 0;
+    return { jobId, readyAt, experience: xp, completedTasks: jobId ? performance[jobId] ?? 0 : 0, rank: jobId ? ranked(xp) : undefined,
       shift: shift && { jobId: shift.jobId, arrivesAt: shift.arrivesAt, endsAt: shift.endsAt,
+        tasksDone: shift.nextStep + (shift.tasksDone?.length ?? 0),
         stage: at < shift.arrivesAt ? 'travelling' as const : at < shift.endsAt ? 'working' as const : 'completed' as const } };
   };
   const outing = life.offers.find(offer => offer.status === 'meeting' && offer.meetAt !== undefined);
-  return { careers: { '01': career('01'), '02': career('02') }, events: life.events,
+  return { careers: { '01': career('01'), '02': career('02') }, events: life.events, workplaces: workplaceView(life.workplaces, at),
     outing: outing && { participants: [outing.from, outing.to], arriveTogetherAt: outing.meetAt! - 6000, endsAt: outing.meetAt! } };
 }
 
-export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext) {
-  return { ...lifeOptions(life, actor, at, context), experience: life.careers[actor].experience, relationship: life.relationships[actor],
+export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
+  return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor].experience, relationship: life.relationships[actor],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
 }

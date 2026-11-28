@@ -76,6 +76,118 @@ it('turns an accepted social invitation into two real arrivals before it improve
   }
 });
 
+it('changes shared stock from an on-site market shift and keeps the change across a restart', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'nexciv-market-job-'));
+  const file = join(directory, 'pilot.sqlite');
+  let now = 100_000;
+  let store = new SharedPilotStore(file, () => now);
+  try {
+    const token = store.issueCredential('01').token;
+    const peer = store.issueCredential('02').token;
+    const restock = { action: 'workShift', task: { kind: 'market', item: 'fruit' }, requestId: randomUUID() };
+    const act = (action: string, args = {}) => store.lifeAction(token, { action, requestId: randomUUID(), ...args });
+    act('applyJob', { jobId: 'market' });
+    act('startShift');
+    expect(() => store.lifeAction(token, restock)).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    const view = store.observe(token);
+    expect(view.residents[0]?.movement?.name).toContain('市集');
+    expect(view.events.at(-1)?.locationLabel).toBe('街角市集');
+    now = view.life.careers['01'].shift!.arrivesAt;
+    expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')?.stock).toBe(0);
+    expect(modelChoices(store.observe(token)).some(choice => choice.id === 'life:work:market:fruit')).toBe(true);
+    expect(() => store.lifeAction(peer, restock)).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    const receipt = store.lifeAction(token, restock);
+    expect(store.lifeAction(token, restock)).toEqual(receipt);
+    expect(() => act('workShift', { task: { kind: 'market', item: 'bread' } })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    const stock = store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')!;
+    expect(stock.stock).toBe(stock.capacity);
+    store.close();
+    store = new SharedPilotStore(file, () => now);
+    expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')).toEqual(stock);
+    now += 120_000;
+    expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')?.stock).toBeLessThan(stock.stock);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('assigns an actual coffee order to the worker once and shows the earlier pickup to the customer', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'nexciv-coffee-job-'));
+  let now = 100_000;
+  const store = new SharedPilotStore(join(directory, 'pilot.sqlite'), () => now);
+  try {
+    const worker = store.issueCredential('02').token;
+    const customer = store.issueCredential('01').token;
+    const act = (action: string, args = {}) => store.lifeAction(worker, { action, requestId: randomUUID(), ...args });
+    act('applyJob', { jobId: 'cafe' });
+    const order = store.orderCoffee(customer, { action: 'orderCoffee', drink: 'americano', requestId: randomUUID() });
+    now = order.arrivesAt - 1000;
+    act('startShift');
+    now = Math.max(order.arrivesAt, store.observe(worker).life.careers['02'].shift!.arrivesAt);
+    const waiting = store.observe(customer).cafe.orders[0]!;
+    expect(() => act('workShift', { task: { kind: 'coffee', orderId: 'coffee-333' } })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    act('workShift', { task: { kind: 'coffee', orderId: waiting.id } });
+    const served = store.observe(customer).cafe.orders[0]!;
+    expect(served.preparedBy).toBe('02');
+    expect(served.readyAt).toBeLessThan(waiting.readyAt!);
+    expect(() => act('workShift', { task: { kind: 'coffee', orderId: waiting.id } })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('publishes a pier report using water and fishing state at the time of the shift', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'nexciv-pier-job-'));
+  let now = 100_000;
+  const store = new SharedPilotStore(join(directory, 'pilot.sqlite'), () => now);
+  try {
+    const worker = store.issueCredential('01').token;
+    const peer = store.issueCredential('02').token;
+    const act = (action: string, args = {}) => store.lifeAction(worker, { action, requestId: randomUUID(), ...args });
+    act('applyJob', { jobId: 'pier' });
+    act('startShift');
+    now = store.observe(worker).life.careers['01'].shift!.arrivesAt;
+    const water = store.observe(peer).fishing.water;
+    expect(() => act('workShift', { task: { kind: 'pier', zone: 'open-ocean' } })).toThrow(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+    act('workShift', { task: { kind: 'pier', zone: 'dock' } });
+    const report = store.observe(peer).life.workplaces.pier!;
+    expect(report).toMatchObject({ zone: 'dock', observedAt: now, occupied: false, fresh: true });
+    expect(water.spots).toContainEqual(expect.objectContaining({ id: report.spotId, cue: report.cue, zone: 'dock' }));
+    now += 180_000;
+    expect(store.observe(peer).life.workplaces.pier?.fresh).toBe(false);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('rejects stale theatre bulletins and publishes the actual booked slot', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'nexciv-theatre-job-'));
+  let now = 100_000;
+  const store = new SharedPilotStore(join(directory, 'pilot.sqlite'), () => now);
+  try {
+    const worker = store.issueCredential('01').token;
+    const visitor = store.issueCredential('02').token;
+    const act = (action: string, args = {}) => store.lifeAction(worker, { action, requestId: randomUUID(), ...args });
+    const task = () => store.observe(worker).lifeSelf.careerActions.find(option => option.command.action === 'workShift')!.command;
+    act('applyJob', { jobId: 'theatre' });
+    act('startShift');
+    now = store.observe(worker).life.careers['01'].shift!.arrivesAt;
+    const stale = task();
+    store.theatreAction(visitor, { action: 'respondTheatre', decision: 'propose', slot: 'early', revision: 0, requestId: randomUUID() });
+    const agreed = store.theatreAction(worker, { action: 'respondTheatre', decision: 'accept', revision: 1, requestId: randomUUID() });
+    expect(() => store.lifeAction(worker, { ...stale, requestId: randomUUID() })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    store.lifeAction(worker, { ...task(), requestId: randomUUID() });
+    expect(store.observe(visitor).life.workplaces.theatre).toMatchObject({ opensAt: agreed.booking!.opensAt, seated: 0 });
+    expect(store.observe(visitor).life.events.at(-1)?.text).toContain(agreed.booking!.name);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it('requires proximity, protects offers, changes relationships only for the real interaction, and rejects repeat replies', () => {
   const directory = mkdtempSync(join(tmpdir(), 'nexciv-relationship-'));
   let now = 100_000;

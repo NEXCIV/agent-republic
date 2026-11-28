@@ -12,7 +12,7 @@ import { CITY_MAP, planCityWalk } from './city-navigation';
 import { advanceSocial, emptySocialState, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
 import { SHARED_AVATARS, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS, latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileView } from './shared-pilot-profiles';
-import { CAFE_ORDERS_TABLE, CAFE_QUEUE, cafePose, coffeeCanSip, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
+import { CAFE_ORDERS_TABLE, CAFE_QUEUE, cafePose, coffeeCanSip, coffeeTaskAvailable, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVEY_OBSERVATION_MS, WORKS_CHECKS, WORKS_GOALS_TABLE,
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
   type InspectionRoute, type WorksBrief, type WorksCheck, type WorksGoalRow } from './shared-pilot-works';
@@ -25,12 +25,13 @@ import { COUNCIL_NOTICE_APPROACH, COUNCIL_NOTICE_READING_SPOT } from './council-
 import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema, sharedTheatreView, SHARED_THEATRE_RULES, theatreSeat } from './shared-pilot-civic';
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
-  lifeProjection, otherResident, ownLife, performLife } from './shared-pilot-life';
+  lifeProjection, otherResident, ownLife, performLife, type LifeState } from './shared-pilot-life';
+import type { WorkplaceInput } from './shared-pilot-workplaces';
 
 // E3-05 isolated local integration pilot. Not the official WorldFrame and never
 // exposed by a route, guest service, or wallet API. Two operator-controlled slots.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -97,6 +98,7 @@ type MovementEventRow = {
   destination: SharedPilotPlaceId;
   kind: 'MOVE_STARTED' | 'MOVE_ARRIVED';
   happened_at: number;
+  target_place: string | null;
 };
 
 export type SharedPilotReceipt = {
@@ -114,6 +116,7 @@ export type SharedPilotReceipt = {
 type PublicMovement = Omit<CityWalk, 'requestId' | 'destination'> & {
   destination: { place: SharedPilotPlaceId };
   status: 'walking' | 'arrived';
+  locationLabel?: string;
 };
 
 function canonicalPath(filename: string) {
@@ -176,8 +179,7 @@ function point(place: SharedPilotPlaceId): CityPoint {
   return [...location.position];
 }
 
-function toWalk(row: MovementRow): CityWalk {
-  const route: ActivityRoute = JSON.parse(row.route_json);
+function toWalk(row: MovementRow, route: ActivityRoute = JSON.parse(row.route_json)): CityWalk {
   return {
     destination: { place: row.destination }, name: route.name, points: route.points, regions: route.regions, metres: route.metres,
     requestId: row.request_id, startedAt: row.started_at, arrivesAt: row.arrives_at,
@@ -186,10 +188,13 @@ function toWalk(row: MovementRow): CityWalk {
 }
 
 function publicMovement(row: MovementRow): PublicMovement {
-  const walk = toWalk(row);
+  const route: ActivityRoute = JSON.parse(row.route_json);
+  const walk = toWalk(row, route);
+  const target = route.destination;
   return {
     destination: { place: row.destination }, name: walk.name, points: walk.points, regions: walk.regions, metres: walk.metres,
     startedAt: walk.startedAt, arrivesAt: walk.arrivesAt, status: row.completed_at === null ? 'walking' : 'arrived',
+    ...(target && 'place' in target && target.place === 'market' && { locationLabel: CITY_JOBS.market.workplace }),
   };
 }
 
@@ -220,7 +225,7 @@ export class SharedPilotStore {
     this.fishing = new FishingVisits(this.db);
     try {
       // Reject unrelated DBs before setting WAL or running any schema changes.
-      let migrateFrom: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | undefined;
+      let migrateFrom: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | undefined;
       if (existing) {
         const application = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
@@ -231,7 +236,7 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10) &&
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11) &&
           JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
@@ -283,7 +288,7 @@ export class SharedPilotStore {
     }
   }
 
-  private migratePilot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) {
+  private migratePilot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11) {
     // The fixed place checks live in two referenced tables. Replace both inside
     // the same transaction, preserving the IDs used by events, profiles and orders.
     this.db.exec('PRAGMA foreign_keys=OFF');
@@ -317,6 +322,10 @@ export class SharedPilotStore {
       if (version < 6) this.db.exec(CAFE_ORDERS_TABLE);
       else if (!this.db.prepare('PRAGMA table_info(shared_pilot_cafe_orders)').all().some(column => column.name === 'sipped_at')) {
         this.db.exec('ALTER TABLE shared_pilot_cafe_orders ADD COLUMN sipped_at INTEGER');
+      }
+      if (version >= 6 && !this.db.prepare('PRAGMA table_info(shared_pilot_cafe_orders)').all().some(column => column.name === 'prepared_by')) {
+        this.db.exec(`ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_at INTEGER;
+          ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_by TEXT REFERENCES shared_pilot_residents(id);`);
       }
       if (version < 9) this.db.exec(`
         ${createResidentsTable('shared_pilot_residents_next')}
@@ -1211,12 +1220,28 @@ export class SharedPilotStore {
       atCafe: nearPlace('cafe'), helpAvailable: nearPlace('works') && inspections.length < Object.keys(WORKS_CHECKS).length };
   }
 
+  private workplaceInput(actor: SharedPilotResidentId, at: number, life: LifeState, social: SocialState, survey: SurveyState,
+    views?: { cafe: ReturnType<CafeOrders['view']>; fishing: ReturnType<FishingVisits['view']>; theatre: ReturnType<typeof sharedTheatreView> }): WorkplaceInput | undefined {
+    const shift = life.careers[actor].shift;
+    if (!shift || at < shift.arrivesAt || at >= shift.endsAt) return;
+    switch (shift.jobId) {
+      case 'cafe':
+        return { orders: (views?.cafe ?? this.coffee.view(at)).orders.filter(order => coffeeTaskAvailable(order, at, actor)) };
+      case 'pier':
+        return { fishing: views?.fishing ?? this.fishing.view(at) };
+      case 'theatre':
+        return { theatre: views?.theatre ?? sharedTheatreView(observeTheatre(social.theatre, this.theatreContext(at, social, survey), at, SHARED_THEATRE_RULES)) };
+    }
+  }
+
   profileLife(session: string, residents: readonly SharedPilotResidentId[]) {
     return this.transaction(at => {
       const actor = this.browserOrAgent(session, at, residents);
       this.settle(at);
       const social = this.readSocial();
-      return ownLife(social.life ?? emptyLife(), actor, at, this.lifeContext(at, social, this.readSurvey()));
+      const survey = this.readSurvey();
+      const life = social.life ?? emptyLife();
+      return ownLife(life, actor, at, this.lifeContext(at, social, survey), this.workplaceInput(actor, at, life, social, survey));
     });
   }
 
@@ -1239,10 +1264,19 @@ export class SharedPilotStore {
         return this.beginMove(resident, randomUUID(), 'cafe', at, { x, z }, label);
       };
       try {
-        const receipt = performLife(social.life ??= emptyLife(), actor, request, at, context, {
+        const life = social.life ??= emptyLife();
+        const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
+        const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
-          start: job => job === 'cafe' ? moveToCafe(actor, '前往咖啡摊上班') : this.beginMove(actor, randomUUID(), 'works', at,
-            { x: WORKS_CHECKS['entrance-path'].x, z: WORKS_CHECKS['entrance-path'].z + (actor === '02' ? .85 : 0) }, `前往${CITY_JOBS[job].workplace}上班`),
+          start: job => {
+            if (job === 'cafe') return moveToCafe(actor, '前往咖啡摊上班');
+            const { place, workplace } = CITY_JOBS[job];
+            const offset = actor === '02' ? .85 : 0;
+            const destination = job === 'works' ? { x: WORKS_CHECKS['entrance-path'].x, z: WORKS_CHECKS['entrance-path'].z + offset }
+              : job === 'pier' ? { x: 70.75 + offset, z: -186 } : { place: job === 'market' ? 'market' as const : place };
+            return this.beginMove(actor, randomUUID(), place, at, destination, `前往${workplace}上班`);
+          },
+          prepareCoffee: orderId => this.coffee.prepare(orderId, actor, at),
           coffee: () => {
             if (!context.atCafe || !context.near) throw new SharedPilotError('UNREACHABLE', '请靠近咖啡摊和邀请人再接受。');
             this.orderCoffee(credential, { action: 'orderCoffee', requestId: randomUUID(), drink: 'americano' }, profileResidents);
@@ -1255,7 +1289,7 @@ export class SharedPilotStore {
             this.requestInspection(credential, { action: 'inspectWorks', requestId: randomUUID(), checkId }, profileResidents);
           },
           meet: () => Math.max(moveToCafe(actor, '赴咖啡街见面'), moveToCafe(peer, '赴咖啡街见面')) + 6000,
-        });
+        }, input);
         this.saveSocial(social);
         this.settle(at);
         return receipt;
@@ -1416,10 +1450,12 @@ export class SharedPilotStore {
           movement: movement ? publicMovement(movement) : null,
         };
       });
-      const events = (this.db.prepare(`SELECT e.seq, m.resident_id, m.destination, e.kind, e.happened_at
+      const events = (this.db.prepare(`SELECT e.seq, m.resident_id, m.destination, e.kind, e.happened_at,
+          json_extract(m.route_json,'$.destination.place') AS target_place
         FROM shared_pilot_events e JOIN shared_pilot_moves m ON m.seq=e.movement_seq ORDER BY e.seq DESC LIMIT ?`)
         .all(PUBLIC_EVENT_LIMIT) as unknown as MovementEventRow[]).reverse().map((event) => ({
           id: String(event.seq), residentId: event.resident_id, place: event.destination, kind: event.kind, happenedAt: event.happened_at,
+          ...(event.target_place === 'market' && { locationLabel: CITY_JOBS.market.workplace }),
           provenance: SHARED_PILOT_PROVENANCE,
         }));
       const personalGoal = goals.find(({ row }) => row.resident_id === viewerResidentId && row.closed_at === null);
@@ -1479,7 +1515,8 @@ export class SharedPilotStore {
         theatre,
         nearby,
         life: lifeProjection(life, at),
-        lifeSelf: ownLife(life, viewerResidentId, at, this.lifeContext(at, social, survey)),
+        lifeSelf: ownLife(life, viewerResidentId, at, this.lifeContext(at, social, survey),
+          this.workplaceInput(viewerResidentId, at, life, social, survey, { cafe, fishing, theatre })),
         recentRest,
         works: { ...works, briefs, events: [...works.events, ...goals.flatMap(({ row, view }) => worksGoalEvents(row, view))]
           .sort((a, b) => a.happenedAt - b.happenedAt) },

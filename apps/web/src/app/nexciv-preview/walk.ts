@@ -1287,7 +1287,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         }
         const shift = projection?.life.careers[id].shift;
         if (shift && serverTime >= shift.arrivesAt && serverTime < shift.endsAt) {
-          const face = shift.jobId === 'cafe' ? counter : observedFacing.set(...WORKS_MANAGER_POSITION);
+          const face = shift.jobId === 'cafe' ? counter : shift.jobId === 'works' ? observedFacing.set(...WORKS_MANAGER_POSITION)
+            : observedFacing.set(x + 2, y, z + 0.7);
           const gesture = ((serverTime - shift.arrivesAt) % 5000) < 2300 ? (shift.jobId === 'cafe' ? 'talk' : 'nod') : undefined;
           patrol.observe(poseDt, observedPosition, face, false, gesture);
           continue;

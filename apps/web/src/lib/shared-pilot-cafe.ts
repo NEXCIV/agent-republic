@@ -25,6 +25,7 @@ type Resident = SharedPilotResidentId;
 type OrderRow = {
   seq: number; resident_id: Resident; request_id: string; drink: Drink;
   requested_at: number; arrives_at: number; serves_at: number | null; sipped_at: number | null;
+  prepared_at: number | null; prepared_by: Resident | null;
 };
 export type CoffeeStage = 'travelling' | 'queued' | 'approaching' | 'serving' | 'leaving' | 'completed';
 export const CAFE_VENDOR = { kind: 'person', id: 'cafe.vendor' } as const;
@@ -49,14 +50,14 @@ export const CAFE_ORDERS_TABLE = `CREATE TABLE shared_pilot_cafe_orders (
   seq INTEGER PRIMARY KEY, resident_id TEXT NOT NULL REFERENCES shared_pilot_residents(id),
   request_id TEXT NOT NULL, drink TEXT NOT NULL CHECK(drink IN ('flat-white','americano')),
   requested_at INTEGER NOT NULL, arrives_at INTEGER NOT NULL CHECK(arrives_at>=requested_at),
-  serves_at INTEGER CHECK(serves_at>=arrives_at), sipped_at INTEGER, UNIQUE(resident_id, request_id)
+  serves_at INTEGER CHECK(serves_at>=arrives_at), sipped_at INTEGER, prepared_at INTEGER,
+  prepared_by TEXT REFERENCES shared_pilot_residents(id), UNIQUE(resident_id, request_id)
 );`;
 
-export function cafePose(order: { residentId: Resident; servesAt: number | null; finishedAt: number | null }, at: number) {
-  const { residentId, servesAt, finishedAt } = order;
-  if (servesAt === null || finishedAt === null || at < servesAt || at >= finishedAt) return;
-  const untilReady = servesAt + APPROACH[residentId] + PREPARATION_MS;
-  const departureAt = untilReady + COFFEE_RELEASE_MS;
+export function cafePose(order: { residentId: Resident; servesAt: number | null; readyAt: number | null; finishedAt: number | null }, at: number) {
+  const { residentId, servesAt, readyAt, finishedAt } = order;
+  if (servesAt === null || readyAt === null || finishedAt === null || at < servesAt || at >= finishedAt) return;
+  const departureAt = readyAt + COFFEE_RELEASE_MS;
   const leaving = at >= departureAt;
   const walking = at < servesAt + APPROACH[residentId] || leaving;
   const start = CAFE_QUEUE[residentId];
@@ -82,12 +83,13 @@ function sipTiming(start: number | null) {
 function stateAt(row: OrderRow, at: number) {
   const { serves_at: servesAt, resident_id: residentId } = row;
   const counterAt = servesAt === null ? null : servesAt + APPROACH[residentId];
-  const readyAt = counterAt === null ? null : counterAt + PREPARATION_MS;
+  const readyAt = counterAt === null ? null : row.prepared_at === null ? counterAt + PREPARATION_MS
+    : Math.min(counterAt + PREPARATION_MS, Math.max(counterAt + 1_600, row.prepared_at + 800));
   const finishedAt = servesAt === null ? null : servesAt + SERVICE_SLOT_MS;
   const stage: CoffeeStage = at < row.arrives_at ? 'travelling' : servesAt === null || at < servesAt ? 'queued'
     : at >= finishedAt! ? 'completed' : at >= readyAt! ? 'leaving' : at < counterAt! ? 'approaching' : 'serving';
   return { id: `coffee-${row.seq}`, residentId, drink: row.drink, stage, servesAt, counterAt, readyAt, finishedAt,
-    arrivesAt: row.arrives_at, sip: sipTiming(row.sipped_at) };
+    arrivesAt: row.arrives_at, sip: sipTiming(row.sipped_at), preparedBy: row.prepared_by ?? undefined };
 }
 
 export function coffeeCanSip(order: ReturnType<typeof stateAt>, at: number, lastArrival?: number) {
@@ -139,6 +141,15 @@ export class CafeOrders {
     return this.findSipOrder(actor, orderId, at)!.view.sip!;
   }
 
+  prepare(orderId: string, actor: Resident, at: number) {
+    const seq = Number(orderId.slice(7));
+    const row = this.db.prepare('SELECT * FROM shared_pilot_cafe_orders WHERE seq=?').get(seq) as OrderRow | undefined;
+    if (!row || !coffeeTaskAvailable(stateAt(row, at), at, actor)) return;
+    this.db.prepare('UPDATE shared_pilot_cafe_orders SET prepared_at=?, prepared_by=? WHERE seq=?')
+      .run(at, actor, seq);
+    return COFFEE_MENU[row.drink];
+  }
+
   settle(at: number) {
     const arrivals = this.db.prepare('SELECT seq,arrives_at FROM shared_pilot_cafe_orders WHERE serves_at IS NULL AND arrives_at<=? ORDER BY arrives_at,seq')
       .all(at) as { seq: number; arrives_at: number }[];
@@ -166,7 +177,7 @@ export class CafeOrders {
       emit('ORDER_REQUESTED', rows[index]!.requested_at, `${order.residentId} 号要去咖啡摊点一杯${drink}。`);
       if (order.servesAt !== null && order.counterAt !== null && order.readyAt !== null) {
         if (order.servesAt > order.arrivesAt) emit('QUEUED', order.arrivesAt, `${order.residentId} 号已到咖啡摊，正在等前一杯。`);
-        emit('SERVING', order.counterAt, `${order.residentId} 号在柜台点了${drink}，阿棠开始准备。`);
+        emit('SERVING', order.counterAt, `${order.residentId} 号在柜台点了${drink}。`);
         emit('PICKED_UP', order.readyAt, `${order.residentId} 号取走了${drink}。`);
       }
       if (order.sip) emit('SIPPED', order.sip.endsAt, `${order.residentId} 号喝了一口${drink}。`);
@@ -187,4 +198,8 @@ export class CafeOrders {
     else if (/价格|多少钱|付|price|pay/i.test(question)) text = '今天是试营业，这两款咖啡都可以免费试饮。';
     return { ...source, text };
   }
+}
+
+export function coffeeTaskAvailable(order: ReturnType<typeof stateAt>, at: number, worker: Resident) {
+  return order.residentId !== worker && !order.preparedBy && (order.readyAt === null || at + 800 < order.readyAt);
 }

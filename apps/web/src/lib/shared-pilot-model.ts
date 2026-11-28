@@ -19,6 +19,7 @@ import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type Re
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
 import { CITY_SOCIAL, type LifeAction } from './shared-pilot-life';
+import { workTaskId } from './shared-pilot-workplaces';
 
 export type ModelConfig = { endpoint: URL; model: string; apiKey: string };
 export type ModelObservation = ReturnType<SharedPilotStore['observe']>;
@@ -211,8 +212,9 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   if (observation.life.outing) return choices;
   if (shift && shift.stage !== 'completed') {
     for (const { command, label, reason } of observation.lifeSelf.careerActions) {
-      if (command.action === 'workStep' && !reason) {
-        choices.push({ id: `life:work:${command.step}`, label, command: { ...command, requestId: randomUUID() } });
+      if (!reason && (command.action === 'workStep' || command.action === 'workShift')) {
+        const id = command.action === 'workStep' ? command.step : workTaskId(command.task);
+        choices.push({ id: `life:work:${id}`, label, command: { ...command, requestId: randomUUID() } });
       }
     }
     return choices;
@@ -394,7 +396,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       lastResult: observation.fishing.visits.filter(visit => visit.residentId === observation.viewerResidentId && visit.result).at(-1)?.result?.text },
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
-      relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text) },
+      relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text),
+      workplaces: observation.life.workplaces },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
     nearby: observation.nearby,
@@ -417,8 +420,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When exploration.phase is followUp, use the most recent local exchange and the current site state to decide whether to do an available activity here or leave for a different place. Return only {"choice":"the-id"}.',
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
-      'Consider a job that suits your character and take an available shift when appropriate. While working, do an offered work step before waiting. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
-      'When fishing, decide from current ripples, how recent they are, and what you have already caught. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
+      'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
+      'When fishing, decide from current ripples, how recent they are, and what you have already caught. The pier patrol report, when fresh, is another observed clue. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },
     { role: 'user', content: JSON.stringify(data) },
   ] });

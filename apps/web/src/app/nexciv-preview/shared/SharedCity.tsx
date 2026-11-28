@@ -25,7 +25,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, ResidentSocialPanel, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, ResidentSocialPanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS, otherResident } from '../../../lib/shared-pilot-life';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 
@@ -220,7 +220,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const lastLine = meeting?.lines.at(-1);
   const exploration = snapshot?.exploration?.events ?? [];
   const meetingTitle = meeting ? ({ invited: '等待回应', accepted: '双方赴约中', talking: '正在交流', completed: '会面已结束', declined: '邀请被婉拒', expired: '会面超时' })[meeting.status] : '暂未发起会面';
-  const events = (snapshot ? [...snapshot.events.map((event) => ({ ...event, text: `${event.residentId} 号 ${event.kind === 'MOVE_STARTED' ? '出发前往' : '已到达'} ${CITY_PLACES[event.place]}` })),
+  const events = (snapshot ? [...snapshot.events.map((event) => ({ ...event, text: `${event.residentId} 号 ${event.kind === 'MOVE_STARTED' ? '出发前往' : '已到达'} ${event.locationLabel ?? CITY_PLACES[event.place]}` })),
     ...(social?.events ?? []).map((event) => ({ ...event, text: event.kind === 'SAID' ? `${event.residentId} 号：${event.text}` : event.text })),
     ...(survey?.events ?? []), ...snapshot.cafe.events, ...snapshot.works.events, ...snapshot.fishing.events, ...snapshot.bench.events,
     ...snapshot.council.events, ...snapshot.theatre.events, ...snapshot.life.events] : []).sort((a, b) => b.happenedAt - a.happenedAt).slice(0, 8);
@@ -232,7 +232,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const ownResident = snapshot?.ownResidentId ?? null;
   const lifeProps = snapshot?.ownLife ? { own: snapshot.ownLife, at: snapshot.serverTime, connected: status === 'live' } : undefined;
   const ownCareer = ownResident && snapshot?.life.careers[ownResident];
-  const atWorkplace = selectedCafeVendor ? 'cafe' : selectedWorksManager || (selection?.kind === 'building' && selection.id === 'works') ? 'works' : undefined;
+  const building = selection?.kind === 'building' ? selection.id : undefined;
+  const atWorkplace = selectedCafeVendor ? 'cafe' : selectedWorksManager || building === 'works' ? 'works'
+    : selectedAngler ? 'pier' : building === 'forum' ? 'theatre' : building === 'market' ? 'market' : undefined;
   const ownBrief = snapshot?.works.briefs.find(brief => brief.residentId === ownResident);
   const canFollowOwn = ownResident && live3d && reports[ownResident] && reports[ownResident]?.status !== 'unavailable';
   return <div className={base.page}>
@@ -287,7 +289,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
               : rest?.stage === 'travelling' ? '前往咖啡街长椅'
               : fishing && fishing.stage !== 'completed' ? FISHING_STATUS[fishing.stage]
-              : visit && visit.stage !== 'completed' ? WORKS_STATUS[visit.stage] : order && order.stage !== 'completed' ? COFFEE_STATUS[order.stage] : resident ? inspection ? inspection.finding ? '已提交调研记录' : '现场观察中' : waitingSurvey ? '已抵达调研点' : speaking ? (lastLine?.residentId === id ? '正在发言' : '面对面交流') : waiting ? '已到会面站位' : moving && destination ? `前往 ${CITY_PLACES[destination]}` : `停留于 ${CITY_PLACES[resident.place]}` : '等待城市状态')}</strong>
+              : visit && visit.stage !== 'completed' ? WORKS_STATUS[visit.stage] : order && order.stage !== 'completed' ? COFFEE_STATUS[order.stage] : resident ? inspection ? inspection.finding ? '已提交调研记录' : '现场观察中' : waitingSurvey ? '已抵达调研点' : speaking ? (lastLine?.residentId === id ? '正在发言' : '面对面交流') : waiting ? '已到会面站位' : moving && destination ? `前往 ${movement.locationLabel ?? CITY_PLACES[destination]}` : `停留于 ${movement?.locationLabel ?? CITY_PLACES[resident.place]}` : '等待城市状态')}</strong>
             {modelRun?.activity && <p className={styles.modelActivity}>{modelRun.activity}</p>}
             {explorationLine && <p className={styles.explorationLine} role="status">「{explorationLine.text}」</p>}
             {modelRun?.lastAction && <p className={styles.modelActivity}>最近决策 · {modelRun.lastAction}</p>}
@@ -341,9 +343,11 @@ export function SharedCity({ children }: { children: ReactNode }) {
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
         {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
+        {snapshot && (atWorkplace === 'market' || atWorkplace === 'pier' || atWorkplace === 'theatre') &&
+          <WorkplaceStatus workplace={atWorkplace} state={snapshot.life.workplaces} />}
         {lifeProps && ownCareer && (atWorkplace || (ownResident && selectedResident === ownResident)) && <CareerPanel
           key={atWorkplace ?? 'own-career'} {...lifeProps} career={ownCareer} workplace={atWorkplace}
-          onFollow={canFollowOwn ? () => { closeExplorer(); followOwn(ownResident); } : undefined} />}
+          onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />}
         {lifeProps && selectedResident && ownResident && selectedResident !== ownResident && <ResidentSocialPanel
           key={selectedResident} {...lifeProps} peerName={residentNames[selectedResident]} />}
       </CityExplorer>

@@ -34,9 +34,15 @@ const noteActivities = [
 ];
 const action = z.union([
   ...noteActivities,
-  z.strictObject({ requestId, action: z.literal('applyJob'), jobId: z.enum(['cafe', 'works']) }),
+  z.strictObject({ requestId, action: z.literal('applyJob'), jobId: z.enum(['cafe', 'works', 'market', 'pier', 'theatre']) }),
   z.strictObject({ requestId, action: z.enum(['startShift', 'takeJobLeave', 'quitJob']) }),
   z.strictObject({ requestId, action: z.literal('workStep'), step: z.union([z.literal(0), z.literal(1)]) }),
+  z.strictObject({ requestId, action: z.literal('workShift'), task: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('coffee'), orderId: z.string().regex(/^coffee-[1-9][0-9]{0,14}$/) }),
+    z.strictObject({ kind: z.literal('market'), item: z.enum(['bread', 'fruit', 'postcards']) }),
+    z.strictObject({ kind: z.literal('pier'), zone: z.enum(['reeds', 'dock', 'deep']) }),
+    z.strictObject({ kind: z.literal('theatre'), bulletin: z.string().regex(/^(available|negotiating|cancelled|scheduled|open|finished):[0-9]{1,16}$/) }),
+  ]) }),
   z.strictObject({ requestId, action: z.literal('socialOffer'), target: z.enum(['01', '02']),
     verb: z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']) }),
   z.strictObject({ requestId, action: z.literal('socialReply'), offerId: z.uuidv4(), decision: z.enum(['accept', 'decline']) }),
@@ -77,7 +83,7 @@ const resolution = z.union([
 serveStdio(() => {
   const server = new McpServer({ name: 'nexciv-shared', version: '0.8.0' });
   server.registerTool('observe_shared_city', {
-    description: '读取本居民的附近、纸条、行程和城市状态。life 显示职业和生活事件，lifeSelf 显示个人关系、邀请与可执行的职业和社交选项。council 显示议事公告，theatre 提供场次及可选动作。',
+    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.careerActions 列出现在能做的工作，可直接把其中的 command 交给 act_in_shared_city。lifeSelf 也提供关系和邀请。theatre 提供场次及可选动作。',
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {

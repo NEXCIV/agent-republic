@@ -74,7 +74,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }:
   const busy = Boolean([latestCoffee, latestInspection, latestFishing].some(visit => visit && visit.stage !== 'completed'))
     || held || (kind === 'works' && (teamBusy || blockedChecks.has(choice as WorksCheck)))
     || own?.movement?.status === 'walking';
-  const orderStatus = held ? config.awaiting : atCafe && latestCoffee ? `${COFFEE_MENU[latestCoffee.drink]} · ${COFFEE_STATUS[latestCoffee.stage]}`
+  const orderStatus = held ? config.awaiting : atCafe && latestCoffee ? `${COFFEE_MENU[latestCoffee.drink]} · ${COFFEE_STATUS[latestCoffee.stage]}${latestCoffee.preparedBy ? ` · ${latestCoffee.preparedBy} 号协助出杯` : ''}`
     : atPier && latestFishing ? FISHING_STATUS[latestFishing.stage]
       : kind === 'works' && latestInspection ? `${latestInspection.label} · ${WORKS_STATUS[latestInspection.stage]}` : undefined;
   const siteStatus = atCafe ? (cafe?.serving ? `正在接单 · ${cafe.queued} 位等候` : '柜台空闲')
