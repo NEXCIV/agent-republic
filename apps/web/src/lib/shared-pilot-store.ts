@@ -17,6 +17,7 @@ import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVE
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
   type InspectionRoute, type WorksBrief, type WorksCheck, type WorksGoalRow } from './shared-pilot-works';
 import { FISHING_TABLE, FISHING_WAIT, FishingVisits, fishingOutcome, fishingPose, goFishingSchema } from './shared-pilot-fishing';
+import { lakeDecisionSchema } from './north-lake-trip';
 import { explorationActionSchema, explorationScenes, explorationView, type FirstExplorationObservation } from './shared-pilot-exploration';
 import { noteActivityLabel, playerNoteView, resolvePlayerNoteSchema, submitPlayerNoteSchema } from './shared-pilot-notes';
 import { BENCH_COOLDOWN_MS, BENCH_RANGE, BENCH_SEAT, benchProjection, benchRest, benchRestSchema, localDistance, nearbyAt } from './shared-pilot-bench';
@@ -27,7 +28,7 @@ import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreConte
 // E3-05 isolated local integration pilot. Not the official WorldFrame and never
 // exposed by a route, guest service, or wallet API. Two operator-controlled slots.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -217,7 +218,7 @@ export class SharedPilotStore {
     this.fishing = new FishingVisits(this.db);
     try {
       // Reject unrelated DBs before setting WAL or running any schema changes.
-      let migrateFrom: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | undefined;
+      let migrateFrom: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | undefined;
       if (existing) {
         const application = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
@@ -228,7 +229,8 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9) && JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10) &&
+          JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
         }
@@ -279,7 +281,7 @@ export class SharedPilotStore {
     }
   }
 
-  private migratePilot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9) {
+  private migratePilot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) {
     // The fixed place checks live in two referenced tables. Replace both inside
     // the same transaction, preserving the IDs used by events, profiles and orders.
     this.db.exec('PRAGMA foreign_keys=OFF');
@@ -326,6 +328,9 @@ export class SharedPilotStore {
         ${ACTIVE_MOVES_INDEX}
       `);
       if (version < 7) this.db.exec(FISHING_TABLE);
+      else if (!this.db.prepare('PRAGMA table_info(shared_pilot_fishing)').all().some(column => column.name === 'lake_json')) {
+        this.db.exec('ALTER TABLE shared_pilot_fishing ADD COLUMN lake_json TEXT');
+      }
       if (version < 8) this.db.exec(WORKS_GOALS_TABLE);
       if (this.db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Shared pilot migration would leave broken references.');
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}; COMMIT`);
@@ -480,7 +485,7 @@ export class SharedPilotStore {
     const survey = this.readSurvey();
     if (advanceSurvey(survey, at, residents)) this.saveSurvey(survey);
     this.coffee.settle(at);
-    this.fishing.settle();
+    this.fishing.settle(at);
     this.assignWorksBriefs(at);
     this.db.prepare(`UPDATE shared_pilot_works_goals SET closed_at=(
       SELECT completed_at + ? FROM shared_pilot_moves WHERE seq=inspection_seq
@@ -1123,10 +1128,14 @@ export class SharedPilotStore {
       const actor = this.browserOrAgent(credential, at, profileResidents);
       const parsed = goFishingSchema.safeParse(input);
       if (!parsed.success) throw new SharedPilotError('INVALID_REQUEST', '北岸钓鱼请求无效。');
-      const { requestId } = parsed.data;
+      const { requestId, zoneId } = parsed.data;
       this.settle(at);
       const previous = this.fishing.find(actor, requestId);
-      if (previous) return this.fishing.receipt(previous);
+      if (previous) {
+        const receipt = this.fishing.receipt(previous);
+        if (receipt.zoneId !== zoneId) throw new SharedPilotError('CONFLICT', '该请求编号已用于另一片水域。');
+        return receipt;
+      }
       const social = this.readSocial();
       const survey = this.readSurvey();
       if (this.findReceipt(actor, requestId) || social.requests[actor][requestId] || survey.requests[actor][requestId]) {
@@ -1139,9 +1148,22 @@ export class SharedPilotStore {
       }
       const [x, , z] = FISHING_WAIT[actor];
       this.beginMove(actor, requestId, 'pier', at, { x, z }, '前往北岸码头钓鱼');
-      this.fishing.insert(this.findReceipt(actor, requestId)!.seq, fishingOutcome(at, actor));
+      this.fishing.insert(this.findReceipt(actor, requestId)!.seq, fishingOutcome(at, actor), zoneId);
       this.settle(at);
       return this.fishing.receipt(this.fishing.find(actor, requestId)!);
+    });
+  }
+
+  decideFishing(credential: string, input: unknown, profileResidents?: readonly SharedPilotResidentId[]) {
+    return this.transaction(at => {
+      const actor = this.browserOrAgent(credential, at, profileResidents);
+      const parsed = lakeDecisionSchema.safeParse(input);
+      if (!parsed.success) throw new SharedPilotError('INVALID_REQUEST', '北岸钓鱼动作无效。');
+      this.settle(at);
+      const receipt = this.fishing.decide(actor, parsed.data, at);
+      if (receipt.state === 'missing') throw new SharedPilotError('NOT_FOUND', '找不到该居民的钓鱼行程。');
+      if (receipt.state === 'stale') throw new SharedPilotError('CONFLICT', '水情或行程阶段已变，请重新观察。');
+      return receipt;
     });
   }
 

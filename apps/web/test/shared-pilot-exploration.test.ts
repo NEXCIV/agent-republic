@@ -66,7 +66,7 @@ it('ties spontaneous remarks and an arrival interaction to the same authenticate
 
 it.each([
   { place: 'works', id: 'visit:works:pedestrian-passage', command: 'inspectWorks' },
-  { place: 'pier', id: 'visit:fishing:cast', command: 'goFishing' },
+  { place: 'pier', id: 'visit:fishing:dock', command: 'goFishing' },
 ] as const)('accepts the available activity at $place and publishes its actual outcome', ({ place, id, command }) => {
   const folder = mkdtempSync(join(tmpdir(), 'nexciv-exploration-activity-'));
   let at = 100_000;
@@ -92,7 +92,12 @@ it.each([
     const completed = place === 'works' ? 'INSPECTION_RECORDED' : 'FISH_FINISHED';
     expect(events().some(event => event.kind === completed)).toBe(false);
     at = observe().residents[0]!.movement!.arrivesAt;
-    observe(); // Settle the arrival before advancing through observation or fishing.
+    if (place === 'pier') {
+      at += 3100;
+      const casts = modelChoices(observe()).filter(choice => choice.command?.action === 'lakeCast');
+      expect(casts).toHaveLength(3);
+      act(casts[0]!.command!);
+    }
     at += 60_000;
     expect(events()).toContainEqual(expect.objectContaining({ kind: completed, residentId: '01', provenance: 'AI_SIMULATED' }));
   } finally {

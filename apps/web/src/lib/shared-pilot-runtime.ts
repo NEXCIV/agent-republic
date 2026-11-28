@@ -9,6 +9,7 @@ import { CITY_PLACES } from './city-movement';
 import type { CafeTalk, DrinkCoffee, OrderCoffee } from './shared-pilot-cafe';
 import { worksBriefActive, type CancelWorksGoal, type InspectWorks, type SurveyWorksSite, type WorksGoalAction, type WorksTalk } from './shared-pilot-works';
 import type { FishingTalk, GoFishing } from './shared-pilot-fishing';
+import type { LakeDecision } from './north-lake-trip';
 import type { ExplorationAction } from './shared-pilot-exploration';
 import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import type { BenchRest } from './shared-pilot-bench';
@@ -17,7 +18,7 @@ import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
 export type SharedAgentCommand = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest
-  | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | WorksTalk | WorksGoalAction | GoFishing | FishingTalk | ExplorationAction
+  | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | WorksTalk | WorksGoalAction | GoFishing | LakeDecision | FishingTalk | ExplorationAction
   | ResolvePlayerNote | BenchRest | CouncilRead | SharedTheatreAction | { action: 'observe' };
 const PREFERENCES: Record<SharedPilotResidentId, readonly SharedPilotPlaceId[]> = {
   '01': ['plaza', 'governance', 'cafe', 'works'],
@@ -120,6 +121,9 @@ export class SharedPilotRuntime {
   goFishing(session: string, residents: readonly SharedPilotResidentId[], command: GoFishing) {
     return this.store.goFishing(session, command, residents);
   }
+  decideFishing(session: string, residents: readonly SharedPilotResidentId[], command: LakeDecision) {
+    return this.store.decideFishing(session, command, residents);
+  }
   claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'>, profileResidents: readonly SharedPilotResidentId[], session: string) {
     const claimed = this.store.claim(profile, profileResidents, session);
     this.start();
@@ -209,6 +213,11 @@ export class SharedPilotRuntime {
         return this.store.actOnWorksGoal(token, command);
       case 'goFishing':
         return this.store.goFishing(token, command);
+      case 'lakeCast':
+      case 'lakeRecast':
+      case 'lakeWait':
+      case 'lakeStop':
+        return this.store.decideFishing(token, command);
       case 'restAtBench':
         return this.store.restAtBench(token, command);
       case 'readCouncilNotice':

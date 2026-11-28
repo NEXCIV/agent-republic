@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { SharedPilotStore } from '../src/lib/shared-pilot-store';
 import { FISHING_SPOT } from '../src/lib/cafe-geometry';
 import { FISHING_LANDING_MS, FISHING_TIMING, fishingOutcome, fishingPose } from '../src/lib/shared-pilot-fishing';
+import { LAKE_FISH, LAKE_SPOT_IDS, lakeEncounter } from '../src/lib/north-lake';
 
 it('checks the owning session, rejects claimed outcomes, and resumes a single fishing request', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'nexciv-fishing-'));
@@ -22,6 +23,103 @@ it('checks the owning session, rejects claimed outcomes, and resumes a single fi
     expect(() => store.moveTo(token, { ...command, action: 'moveTo', destination: { place: 'pier' } })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
     expect(store.observe(token).fishing.visits).toHaveLength(1);
     expect(JSON.stringify(store.observe(token).fishing)).not.toContain(command.requestId);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('uses current water observations, records one randomized length per catch, and restores the journal across restart', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'nexciv-lake-'));
+  const file = path.join(directory, 'city.sqlite');
+  let now = 100000;
+  let store = new SharedPilotStore(file, () => now);
+  try {
+    const first = store.issueCredential('01').token;
+    const second = store.issueCredential('02').token;
+    const random = vi.spyOn(globalThis.crypto, 'getRandomValues');
+    try {
+      for (const sample of [3, 11]) random.mockReturnValueOnce(Uint32Array.of(sample, 99));
+      const measured = [];
+      let selectedSpecies: keyof typeof LAKE_FISH | undefined;
+      for (const sample of [3, 11]) {
+        const trip = store.goFishing(first, { action: 'goFishing', requestId: randomUUID(), zoneId: 'dock' });
+        const castReady = trip.arrivesAt + 3100;
+        now = castReady;
+        const { fishing } = store.observe(first);
+        expect(fishing.water.spots).toHaveLength(9);
+        expect(Object.keys(LAKE_FISH)).toHaveLength(8);
+        expect(fishing.water).not.toHaveProperty('schools');
+        expect(fishing.water.spots.every(spot => spot.observedAt <= now)).toBe(true);
+        const visit = fishing.visits.at(-1)!;
+        expect(visit).toMatchObject({ stage: 'selecting', zoneId: 'dock', lake: { canChoose: true, revision: 0 } });
+        const seed = Number(visit.id.slice(8));
+        const target = Array.from({ length: 81 }, (_, i) => castReady + i * 1000).flatMap(at => ['dock-shade', 'dock-edge', 'dock-mooring'].map(id => {
+          const spot = id as 'dock-shade' | 'dock-edge' | 'dock-mooring';
+          return { at, spot, hit: lakeEncounter(spot, at + 9500, at + 41500, seed) };
+        })).find(({ hit }) => hit && (selectedSpecies === undefined || selectedSpecies === hit.species))!;
+        expect(target).toBeDefined();
+        selectedSpecies = target.hit!.species;
+        now = target.at;
+        const cast = { action: 'lakeCast', requestId: randomUUID(), visitId: visit.id, observedAt: now, revision: 0, spotId: target.spot };
+        expect(() => store.decideFishing(second, cast)).toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
+        expect(() => store.decideFishing(first, { ...cast, spotId: 'deep-open' })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+        expect(() => store.decideFishing(first, { ...cast, observedAt: now - 45001 })).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+        const receipt = store.decideFishing(first, cast);
+        expect(store.observe(first).fishing.visits.at(-1)).toMatchObject({ stage: 'casting', result: null, lake: { fish: null, canChoose: false } });
+        now += 56000;
+        const done = store.observe(first).fishing;
+        const [min, max] = LAKE_FISH[selectedSpecies].size;
+        const lengthCm = min + sample % (max - min + 1);
+        expect(done.visits.at(-1)?.result).toMatchObject({ outcome: 'released', fish: { species: selectedSpecies, lengthCm }, spotId: target.spot });
+        expect(done.events.filter(event => event.kind === 'FISH_CAST' && event.id.startsWith(visit.id + '-'))).toHaveLength(1);
+        expect(store.decideFishing(first, cast)).toEqual(receipt);
+        measured.push({ lengthCm, firstAt: done.visits.at(-1)!.result!.recordedAt });
+      }
+      expect(measured[0]!.lengthCm).not.toEqual(measured[1]!.lengthCm);
+      expect(random).toHaveBeenCalledTimes(2);
+      store.close();
+      store = new SharedPilotStore(file, () => now);
+      expect(store.observe(first).fishing.journal).toEqual([{
+        residentId: '01', species: selectedSpecies, count: 2, firstAt: measured[0]!.firstAt,
+        bestCm: Math.max(...measured.map(record => record.lengthCm)),
+      }]);
+    } finally {
+      random.mockRestore();
+    }
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('permits one change after waiting and casts at the new landing point', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'nexciv-recast-'));
+  let now = 100000;
+  const store = new SharedPilotStore(path.join(directory, 'city.sqlite'), () => now);
+  try {
+    const token = store.issueCredential('01').token;
+    const trip = store.goFishing(token, { action: 'goFishing', requestId: randomUUID(), zoneId: 'dock' });
+    now = trip.arrivesAt + 3100;
+    const visit = store.observe(token).fishing.visits.at(-1)!;
+    const first = Array.from({ length: 81 }, (_, i) => now + i * 1000).flatMap(at => LAKE_SPOT_IDS.filter(spot =>
+      spot.startsWith('dock-') && !lakeEncounter(spot, at + 9500, at + 41500, Number(visit.id.slice(8)))).map(spot => ({ at, spot })))[0]!;
+    expect(first).toBeDefined();
+    now = first.at;
+    const decide = (action: string, revision: number, spotId?: string) => store.decideFishing(token,
+      { visitId: visit.id, requestId: randomUUID(), action, revision, observedAt: now, ...(spotId && { spotId }) });
+    decide('lakeCast', 0, first.spot);
+    expect(() => decide('lakeWait', 1)).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
+    now += 16600;
+    expect(store.observe(token).fishing.visits.at(-1)?.lake).toMatchObject({ elapsedMs: 15100, canChoose: true, bite: 'quiet' });
+    decide('lakeRecast', 1, 'deep-open');
+    expect(store.observe(token).fishing.visits.at(-1)).toMatchObject({ stage: 'changing', lake: { spotId: 'deep-open', revision: 2, canChoose: false } });
+    now += 3600;
+    const active = store.observe(token).fishing;
+    expect(active.visits.at(-1)).toMatchObject({ stage: 'casting', lake: { pose: { target: [82.2, -1.31, -189.3] } } });
+    expect(active.events.filter(event => event.kind === 'FISH_CAST')).toHaveLength(2);
+    now += 16800;
+    expect(() => decide('lakeWait', 2)).toThrow(expect.objectContaining({ code: 'CONFLICT' }));
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

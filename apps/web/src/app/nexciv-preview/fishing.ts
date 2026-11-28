@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 export { FISHING_SPOT } from '../../lib/cafe-geometry';
+import type { CityPoint } from '../../lib/cafe-geometry';
 const WATER = new THREE.Vector3(77.15, -1.31, -191.18);
 const SIDE = new THREE.Vector3(1, 0, 0);
 const WATER_YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.19);
@@ -169,8 +170,13 @@ export function createFishingGear() {
 
   return {
     group,
+    fishAnchor: fish,
     reset,
-    update(actor: THREE.Object3D, phase: Phase, progress: number, moving: boolean, outcome?: Outcome | null) {
+    update(actor: THREE.Object3D, phase: Phase, progress: number, moving: boolean, outcome?: Outcome | null,
+      cast?: { target?: CityPoint; bite?: string; elapsedMs?: number; lengthCm?: number; pull?: number; escaped?: boolean }) {
+      const water = cast?.target ? linePoint.fromArray(cast.target) : WATER;
+      releasePosition.set(water.x - 0.24, water.y, water.z);
+      if (cast?.target) releasePosition.set(actor.position.x + 1.28, water.y, actor.position.z);
       let arms = rigs.get(actor);
       if (!arms) {
         const right = readArm(actor, 'R');
@@ -191,7 +197,9 @@ export function createFishingGear() {
         : phase === 'casting' ? 0 : 1 - lower;
       const emptyFlick = phase === 'landing' && outcome === 'noCatch' && moving
         ? Math.sin(Math.PI * progress) * Math.sin(2 * Math.PI * progress) * 0.11 : 0;
-      const angle = 0.28 + back * 1.78 - flick * 0.32 + lift * 0.22 + emptyFlick;
+      const tug = moving && phase === 'reeling' && cast?.pull
+        ? 0.006 * cast.pull * Math.sin(progress * Math.PI * 7) * Math.sin(progress * Math.PI) : 0;
+      const angle = 0.28 + back * 1.78 - flick * 0.32 + lift * 0.22 + emptyFlick + tug;
       aimGrip(actor, angle * 0.51 + 0.14);
       arms.right.shoulder.getWorldPosition(target);
       target.add(scratch.set(-0.007 - 0.13 * back + 0.070 * ready + 0.023 * lift,
@@ -199,7 +207,9 @@ export function createFishingGear() {
         0.162 - 0.044 * back + 0.061 * flick + 0.025 * ready).applyQuaternion(actor.quaternion));
       solveArm(arms.right, actor, -1, 1);
       arms.right.hand.localToWorld(rod.position.copy(rightContact));
-      rod.quaternion.copy(actor.quaternion).multiply(WATER_YAW).multiply(rotation.setFromAxisAngle(SIDE, Math.PI / 2 - angle));
+      rod.quaternion.copy(actor.quaternion);
+      if (!cast?.target) rod.quaternion.multiply(WATER_YAW);
+      rod.quaternion.multiply(rotation.setFromAxisAngle(SIDE, Math.PI / 2 - angle));
       rod.localToWorld(tip.set(0, TIP_HEIGHT, 0));
 
       const turns = phase === 'reeling' && moving ? 2 * smoothstep(progress, 0.07, 0.92) : 0;
@@ -218,22 +228,24 @@ export function createFishingGear() {
 
       broughtIn.copy(tip).add(scratch.set(0.11, -0.65, 0));
       const bobEnvelope = phase === 'fishing' && moving ? Math.sin(Math.PI * progress) ** 2 : 0;
-      const bob = bobEnvelope * 0.026 * Math.sin(progress * 23);
+      const bob = cast?.bite === 'bite' ? -0.15 : cast?.bite === 'nibble' && moving
+        ? -0.064 * Math.sin((cast.elapsedMs ?? 0) / 246) ** 2 : bobEnvelope * 0.026 * Math.sin(progress * 23);
       const flying = phase === 'casting' ? moving ? smoothstep(progress, 0.53, 0.98) : 1 : 0;
       if (phase === 'casting') {
-        float.position.copy(tip).lerp(WATER, flying);
+        float.position.copy(tip).lerp(water, flying);
         float.position.y += 0.95 * Math.sin(Math.PI * flying);
       } else {
-        float.position.copy(WATER).lerp(broughtIn, retrieve);
-        float.position.y += bob;
+        float.position.copy(water).lerp(broughtIn, retrieve);
+        float.position.y += bob - (cast?.escaped && phase === 'reeling' && moving ? 0.23 * Math.sin(Math.PI * smoothstep(progress, 0.82, 1)) : 0);
       }
 
       hook.position.copy(float.position);
-      hook.visible = (phase === 'reeling' || phase === 'landing') && float.position.y > WATER.y + 0.13;
+      hook.visible = (phase === 'reeling' || phase === 'landing') && float.position.y > water.y + 0.13;
       const falling = phase === 'landing' && moving ? smoothstep(progress, 0.26, 0.80) : 0;
       fish.visible = outcome === 'released' && hook.visible && falling < 0.995;
       fish.position.copy(hook.position).lerp(releasePosition, falling);
       fish.rotation.set(0.15, 2.8, moving ? 0.18 * (1 - falling) * Math.sin(progress * 33) : 0);
+      fish.scale.setScalar((cast?.lengthCm ?? 40) / 40);
       ripple.visible = outcome === 'released' && phase === 'landing' && moving && progress >= 0.67;
       if (ripple.visible) {
         const spread = smoothstep(progress, 0.67, 1);
@@ -242,7 +254,7 @@ export function createFishingGear() {
         ripple.scale.setScalar(lerp(0.15, 0.59, spread));
         ripple.material.opacity = 0.64 * (1 - spread);
       }
-      const sag = phase === 'casting' ? 0.16 * flying : lerp(0.16, 0.025, retrieve);
+      const sag = phase === 'casting' ? 0.16 * flying : lerp(0.16, 0.025, retrieve) + (cast?.escaped ? 0.13 * retrieve : 0);
       for (let step = 0; step <= SEGMENTS; step += 1) {
         const fraction = step / SEGMENTS;
         linePoint.copy(tip).lerp(float.position, fraction);

@@ -29,11 +29,16 @@ const noteActivities = [
   z.strictObject({ requestId, action: z.literal('invite'), target: z.enum(['01', '02']), venue: z.literal('cafe') }),
   z.strictObject({ requestId, action: z.literal('orderCoffee'), drink: z.enum(['flat-white', 'americano']) }),
   z.strictObject({ requestId, action: z.literal('inspectWorks'), checkId: z.enum(['entrance-path', 'pedestrian-passage']) }),
-  z.strictObject({ requestId, action: z.literal('goFishing') }),
+  z.strictObject({ requestId, action: z.literal('goFishing'), zoneId: z.enum(['reeds', 'dock', 'deep']).optional() }),
   z.strictObject({ requestId, action: z.literal('restAtBench'), benchId: z.literal('cafe.bench') }),
 ];
 const action = z.union([
   ...noteActivities,
+  ...['lakeCast', 'lakeRecast'].map(action => z.strictObject({ requestId, action: z.literal(action),
+    visitId: z.string().regex(/^fishing-[1-9]\d{0,12}$/), revision: z.number().int(), observedAt: z.number().int(),
+    spotId: z.enum(['reed-edge', 'reed-gap', 'reed-bay', 'dock-shade', 'dock-edge', 'dock-mooring', 'deep-ledge', 'deep-base', 'deep-open']) })),
+  ...['lakeWait', 'lakeStop'].map(action => z.strictObject({ requestId, action: z.literal(action),
+    visitId: z.string().regex(/^fishing-[1-9]\d{0,12}$/), revision: z.number().int(), observedAt: z.number().int() })),
   z.strictObject({ action: z.literal('drinkCoffee'), orderId: z.string().regex(/^coffee-[1-9][0-9]{0,14}$/).describe('从观察结果取自己的已完成咖啡订单编号') }),
   z.strictObject({ requestId, action: z.literal('respond'), meetingId: z.uuidv4(), decision: z.enum(['accept', 'decline']) }),
   z.strictObject({ requestId, action: z.literal('say'), meetingId: z.uuidv4(),
@@ -70,7 +75,7 @@ serveStdio(() => {
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {
-    description: '以授权居民行动。drinkCoffee 喝一口自己刚取走的咖啡，使用 cafe.orders 中的订单编号。readCouncilNotice 前往公告栏阅读。respondTheatre 用最新 revision、decision 和场次选项协商或决定是否观演。网页调研使用 pendingWorksGoal 返回的任务。',
+    description: '以授权居民行动。goFishing 可指定 zoneId，抵达后从 fishing.water.spots 和自己的 fishing.visits 选择 lakeCast、lakeWait、lakeRecast 或 lakeStop。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。',
     inputSchema: z.strictObject({ command: action }), annotations: { destructiveHint: false, openWorldHint: false },
   }, ({ command }) => send('requestId' in command ? { ...command, requestId: command.requestId ?? randomUUID() }
     : command.action === 'drinkCoffee' || command.action.endsWith('WorksGoal') ? command : { ...command, requestId: randomUUID() }));

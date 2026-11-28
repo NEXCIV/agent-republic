@@ -11,6 +11,8 @@ import { CITY_PLACES } from './city-movement';
 import { COFFEE_MENU, coffeeCanSip, type CafeTalk, type DrinkCoffee, type OrderCoffee } from './shared-pilot-cafe';
 import { WORKS_CHECKS, worksBriefActive, type InspectWorks } from './shared-pilot-works';
 import type { GoFishing } from './shared-pilot-fishing';
+import { LAKE_ZONES, LAKE_FISH } from './north-lake';
+import type { LakeDecision } from './north-lake-trip';
 import { explorationTextSchema, type ExplorationAction, type ExplorationActivity, type ExplorationPlace } from './shared-pilot-exploration';
 import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles';
 import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
@@ -20,7 +22,7 @@ import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from '
 export type ModelConfig = { endpoint: URL; model: string; apiKey: string };
 export type ModelObservation = ReturnType<SharedPilotStore['observe']>;
 type Command = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | GoFishing
-  | ExplorationAction | BenchRest | CouncilRead | SharedTheatreAction;
+  | ExplorationAction | BenchRest | CouncilRead | SharedTheatreAction | LakeDecision;
 type Speech = Pick<Extract<SharedPilotSocialRequest, { text: string }>, 'text' | 'surveyIntent'>;
 type ExplorationChoice = { action: 'exploreSite'; place: ExplorationPlace } | { action: 'exploreArrival'; activity: ExplorationActivity };
 type Choice = { id: string; label: string; command?: Command; speech?: { meetingId: string; surveyIntents: NonNullable<Speech['surveyIntent']>[] };
@@ -222,7 +224,25 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   if (activeBriefs.some(brief => brief.residentId === actor)
     || works.visits.some(visit => visit.residentId === actor && visit.stage !== 'completed')) return choices;
   const fishingActive = fishing.visits.filter(visit => visit.stage !== 'completed');
-  if (fishingActive.some(visit => visit.residentId === actor)) return choices;
+  const fishingVisit = fishingActive.find(visit => visit.residentId === actor);
+  if (fishingVisit) {
+    const lake = fishingVisit.lake;
+    if (lake?.canChoose) {
+      const ticket = { visitId: fishingVisit.id, revision: lake.revision, observedAt: at };
+      const selecting = fishingVisit.stage === 'selecting';
+      for (const spot of fishing.water.spots) {
+        if (selecting ? spot.zone !== fishingVisit.zoneId : spot.id === lake.spotId) continue;
+        const action = selecting ? 'lakeCast' : 'lakeRecast';
+        add(`${fishingVisit.id}:${action}:${spot.id}`, `${selecting ? '抛到' : '收线换到'}${LAKE_ZONES[spot.zone].name} · ${spot.name}，${spot.cue}`,
+          { ...ticket, requestId: randomUUID(), action, spotId: spot.id });
+      }
+      if (!selecting) {
+        add(`${fishingVisit.id}:wait`, '在当前落点再等一会儿', { ...ticket, requestId: randomUUID(), action: 'lakeWait' });
+      }
+      add(`${fishingVisit.id}:stop`, '结束这次垂钓', { ...ticket, requestId: randomUUID(), action: 'lakeStop' });
+    }
+    return choices;
+  }
   if (observation.bench.visits.some(visit => visit.residentId === actor && visit.stage !== 'completed')) return choices;
   if (observation.council.visits.some(visit => visit.residentId === actor && visit.stage !== 'completed')) return choices;
   const task = survey.task;
@@ -297,8 +317,10 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
     }
   }
   if (own.place === 'pier' && !fishing.visits.some(visit => visit.residentId === actor && at < (visit.endsAt ?? at) + 90000)) {
-    add(`${prefix}fishing:cast`, fishing.occupied ? '在北岸码头等候钓位，再钓一竿' : '在北岸码头钓一竿',
-      { action: 'goFishing', requestId: randomUUID() });
+    for (const zone of fishing.water.spots.filter((spot, index, spots) => spots.findIndex(p => p.zone === spot.zone) === index)) {
+      add(`${prefix}fishing:${zone.zone}`, `去${LAKE_ZONES[zone.zone].name}观察鱼情并钓鱼${fishing.occupied ? '（需要等候）' : ''}`,
+        { action: 'goFishing', requestId: randomUUID(), zoneId: zone.zone });
+    }
   }
   if (!observation.pendingWorksGoal && observation.nearby.some(item => item.kind === 'object' && item.id === BENCH_ID && item.available)) {
     add(`${prefix}rest:bench`, '在附近的咖啡街长椅坐一会儿', { action: 'restAtBench', benchId: BENCH_ID, requestId: randomUUID() });
@@ -327,6 +349,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
   const avatar = observation.profiles.find(profile => profile.residentId === observation.viewerResidentId)?.avatar;
   const role = avatar ? SHARED_AVATARS[avatar].label : undefined;
   const playerNote = observation.playerNotes.find(note => note.id === choices[0]?.note?.id);
+  const own = observation.residents.find(resident => resident.residentId === observation.viewerResidentId);
+  const lake = latestResidentActivity(observation.fishing.visits, observation.viewerResidentId)?.lake;
   const data = {
     resident: observation.viewerResidentId,
     role,
@@ -339,6 +363,12 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       lastPickup: observation.cafe.events.filter(event => event.residentId === observation.viewerResidentId && event.kind === 'PICKED_UP').at(-1)?.text },
     works: observation.works.visits.slice(-3).map(({ residentId, label, stage, report }) => ({ residentId, label, stage, finding: report?.text })),
     fishing: { occupied: observation.fishing.occupied, queued: observation.fishing.queued,
+      cityClock: observation.fishing.water.cityClock,
+      elapsedSeconds: lake ? Math.floor(lake.elapsedMs / 1000) : undefined, floatCue: lake?.bite,
+      spots: own?.place === 'pier' ? observation.fishing.water.spots.map(({ name, zone, cue, observedAt }) =>
+        ({ name, zone: LAKE_ZONES[zone].name, cue, secondsAgo: Math.floor((observation.serverTime - observedAt) / 1000) })) : undefined,
+      collection: observation.fishing.journal.filter(row => row.residentId === observation.viewerResidentId).map(row =>
+        ({ fish: LAKE_FISH[row.species].name, bestCm: row.bestCm })),
       lastResult: observation.fishing.visits.filter(visit => visit.residentId === observation.viewerResidentId && visit.result).at(-1)?.result?.text },
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
@@ -363,6 +393,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When exploration.phase is followUp, use the most recent local exchange and the current site state to decide whether to do an available activity here or leave for a different place. Return only {"choice":"the-id"}.',
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
+      'When fishing, decide from current ripples, how recent they are, and what you have already caught. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },
     { role: 'user', content: JSON.stringify(data) },
   ] });

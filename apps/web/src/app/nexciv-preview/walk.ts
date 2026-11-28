@@ -16,6 +16,8 @@ import type { SharedPilotView } from '../../lib/shared-pilot-runtime';
 import { SHARED_AVATARS, latestResidentActivity, type SharedPilotAvatar } from '../../lib/shared-pilot-profiles';
 import type { LightingPilot } from '../../lib/city-activities';
 import { createFishingGear, FISHING_SPOT } from './fishing';
+import { createLakeFishVisuals } from './lake-fish';
+import type { LakeCatch } from '../../lib/north-lake';
 import { createInstallationKit, createPilotLamp } from './lighting-pilot';
 import { THEATRE_CLOCK, THEATRE_STAGE } from '../../lib/theatre-layout';
 import { createTheatreLighting } from './theatre-lighting';
@@ -547,6 +549,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   let siteHost: { patrol: Patrol; asset: GLTF; position: THREE.Vector3; facing: THREE.Vector3 } | undefined;
   let siteHostRequested = false;
   const fishingGear = cafeMode || sharedMode ? createFishingGear() : undefined;
+  let lakeFish: ReturnType<typeof createLakeFishVisuals> | undefined;
   const fishingSpot = new THREE.Vector3(...FISHING_SPOT);
   const waterFacing = fishingSpot.clone().add(new THREE.Vector3(1, 0, 0));
   const anglerPosition = new THREE.Vector3(...ANGLER_POSITION);
@@ -1195,6 +1198,12 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     const projection = sharedSnapshot;
     const elapsed = Math.max(0, now - sharedReceivedAt);
     const serverTime = (projection?.serverTime ?? 0) + Math.min(elapsed, 1600);
+    const lakeVisible = Boolean(projection && districts.shore.status === 'ready'
+      && camera.position.distanceToSquared(fishingSpot) < 110 ** 2);
+    const fishDt = reducedMotion.matches ? 0 : poseDt;
+    if (lakeVisible) lakeFish?.load();
+    lakeFish?.animate(serverTime, fishDt, lakeVisible);
+    let catchOnLine: LakeCatch | null = null;
     const orders = projection?.cafe.orders;
     coffeeService?.reset();
     if (cafeVendor) {
@@ -1259,7 +1268,13 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           patrol.observe(poseDt, observedPosition.set(...onDock.point), observedFacing.set(...onDock.facing), onDock.walking);
           const { stage } = onDock;
           if (stage === 'casting' || stage === 'fishing' || stage === 'reeling' || stage === 'landing') {
-            fishingGear?.update(patrol.root, stage, onDock.progress, poseDt > 0 && !reducedMotion.matches, fishingVisit.landingOutcome);
+            const lake = fishingVisit.lake;
+            const target = lake?.pose.target;
+            if (target) lakeFish?.load();
+            catchOnLine = lake?.fish ?? null;
+            fishingGear?.update(patrol.root, stage, onDock.progress, fishDt > 0, fishingVisit.landingOutcome,
+              lake && target ? { target, bite: lake.bite, elapsedMs: lake.elapsedMs + Math.min(elapsed, 1600),
+                lengthCm: catchOnLine?.lengthCm, pull: lake.fightPull, escaped: catchOnLine?.escaped } : undefined);
           }
           continue;
         }
@@ -1303,6 +1318,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           inspecting ? 'nod' : speaking ? 'talk' : undefined);
       }
     }
+    lakeFish?.caught(catchOnLine, fishDt);
     if (coffeeService && projection && orders) {
       for (const { residentId, movement } of projection.residents) {
         const actor = sharedActors.get(residentId);
@@ -1632,10 +1648,14 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       const usualYaw = followed === '01' && byPier && !travelling ? observer ? 0.10 : 0.49
         : closeCafe ? -2.55 : THREE.MathUtils.lerp(centerYaw, 0.24, residenceFrame);
       const entranceYaw = THREE.MathUtils.lerp(usualYaw, 0.20, Math.max(hallFrame, noticeFrame));
-      const fishingFrame = sharedMode && sharedSnapshot?.fishing.visits.some(visit => visit.residentId === followed
-        && visit.stage !== 'completed' && visit.stage !== 'travelling') ? pierFrame : 0;
+      const fishingVisit = sharedMode && sharedSnapshot?.fishing.visits.find(visit => visit.residentId === followed
+        && visit.stage !== 'completed' && visit.stage !== 'travelling');
+      const fishingFrame = fishingVisit ? pierFrame : 0;
+      const castTarget = fishingVisit && fishingVisit.lake?.pose.target;
+      const castDistance = castTarget ? Math.hypot(castTarget[0] - feet.x, castTarget[2] - feet.z) : 0;
       if (fishingFrame) {
-        aim.x += 0.9 * fishingFrame;
+        aim.x += (castTarget ? (castTarget[0] - feet.x) * 0.34 : 0.9) * fishingFrame;
+        if (castTarget) aim.z += (castTarget[2] - feet.z) * 0.34 * fishingFrame;
         aim.y -= 0.68 * fishingFrame;
       }
       const yaw = followYaw + (sharedPair ? (surveyPair ? -1.85 : -2.65)
@@ -1647,7 +1667,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         * (1 - THREE.MathUtils.smoothstep(feet.z, -50, -43));
       const pitch = sharedPair ? (surveyPair ? .53 : Math.min(.65, followPitch)) : Math.min(1.3, followPitch + 0.32 * Math.max(plazaEdge, northCrossing, forumFrame)
         - 0.12 * greetingFraming - 0.07 * residenceFrame - 0.20 * hallFrame - 0.11 * shoreFrame);
-      let framedDistance = THREE.MathUtils.lerp(distance, Math.max(distance, 7.5), fishingFrame);
+      let framedDistance = THREE.MathUtils.lerp(distance, Math.max(distance, 7.5, castDistance * 0.9 + 3), fishingFrame);
       let framedYaw = yaw;
       let framedPitch = pitch;
       let target = aim;
@@ -2000,6 +2020,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
 
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
+  if (sharedMode && fishingGear) lakeFish = createLakeFishVisuals(loader, fishingGear.fishAnchor);
   const loadCityGait = cityGaitLoader(signal);
   const footGround = createCityGround();
   async function request(name: string, priority: RequestPriority = 'auto') {
@@ -2457,6 +2478,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     if (cafeMode || sharedMode) {
       street.add(cafeProps);
       if (fishingGear) cafeProps.add(fishingGear.group);
+      if (lakeFish) cafeProps.add(lakeFish.group);
     }
     connectPrimary();
     renderer.shadowMap.needsUpdate = true;
@@ -2557,6 +2579,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       if (trafficAsset) disposeModel(trafficAsset);
       if (southGardens) disposeModel(southGardens);
       disposeModel(lightingProps);
+      lakeFish?.dispose();
       fishingGear?.dispose();
       if (citywide) disposeModel(citywide, duskReflection);
       duskReflection?.dispose();
