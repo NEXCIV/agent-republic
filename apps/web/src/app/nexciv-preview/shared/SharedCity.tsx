@@ -277,8 +277,13 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const resident = snapshot?.residents.find(({ residentId }) => residentId === id);
           const movement = resident?.movement;
           const moving = movement?.status === 'walking';
-          const progress = movement && snapshot ? Math.round(100 * Math.min(1, Math.max(0,
-            (snapshot.serverTime - movement.startedAt) / Math.max(1, movement.arrivesAt - movement.startedAt)))) : 0;
+          const activityStart = hobby?.stage === 'active' ? hobby.arrivesAt : hobby?.startsAt;
+          const activityEnd = hobby?.stage === 'active' ? hobby.endsAt : hobby?.arrivesAt;
+          const progressWindow = hobby ? (activityStart !== undefined && activityEnd !== undefined
+            ? { start: activityStart, end: activityEnd } : undefined)
+            : movement && { start: movement.startedAt, end: movement.arrivesAt };
+          const progress = progressWindow && snapshot ? Math.round(100 * Math.min(1, Math.max(0,
+            (snapshot.serverTime - progressWindow.start) / Math.max(1, progressWindow.end - progressWindow.start)))) : 0;
           const destination = movement?.destination.place;
           const speaking = meeting?.status === 'talking';
           const waiting = meeting?.status === 'accepted' && social?.arrived.includes(id);
@@ -300,7 +305,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
             {modelRun?.lastAction && <p className={styles.modelActivity}>最近决策 · {modelRun.lastAction}</p>}
             {modelRun?.error && <p className={styles.alert} role="status">{modelRun.error} <Link href={JOIN_CITY}>角色与接入</Link></p>}
             {inspection ? <div className={styles.progress}><progress aria-label={`${id} 号现场观察进度`} max={8} value={inspection.finding ? 8 : Math.min(8, Math.max(0, ((snapshot?.serverTime ?? 0) - (inspection.startedAt ?? snapshot?.serverTime ?? 0)) / 1000))} /><span>{inspection.finding ? '已记录' : '观察'}</span></div>
-              : movement && <div className={styles.progress}><progress aria-label={`${id} 号行程进度`} max={100} value={progress} /><span>{progress}%</span></div>}
+              : progressWindow && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
             {resident && <small className={styles.position}>X {resident.position[0].toFixed(1)} · Z {resident.position[2].toFixed(1)}</small>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
             {id === ownResident && <>
