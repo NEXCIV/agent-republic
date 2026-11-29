@@ -129,7 +129,7 @@ export function updateHobby(state: HobbyState, residentId: Resident, action: Hob
 }
 
 export function advanceHobbies(state: HobbyState, at: number, canLeave: (resident: Resident) => boolean,
-  tryDepart: (activity: HobbyActivity) => HobbyActivity | undefined) {
+  tryDepart: (activity: HobbyActivity) => HobbyActivity | undefined, onComplete?: (who: Resident, record: HobbyRecord) => void) {
   const residents = Object.keys(state.profiles) as Resident[];
   let changed = false;
   for (const resident of residents) {
@@ -143,6 +143,7 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
         metres: runMetres, durationMs: duration(activity) };
       profile.progress ??= progressOf(profile);
       countRecord(profile.progress, record);
+      onComplete?.(resident, record);
       profile.records = [...profile.records, record].slice(-16);
       profile.readyAt = completedAt + COOLDOWN_MS;
       delete profile.activity;
@@ -205,12 +206,12 @@ export function ownHobby(state: HobbyState | undefined, resident: Resident, at: 
   return { ...profile, progress: progressOf(profile), busy: !free || Boolean(profile.activity), options: profile.preference === 'photo' ? photos : profile.preference === 'run' ? runs : [] };
 }
 
-export function chooseAutonomousHobby(view: OwnHobbyView, at: number) {
+export function chooseAutonomousHobby(view: OwnHobbyView, at: number, allowGuide = true) {
   if (!view.auto || !view.preference || view.busy || at < view.readyAt) return undefined;
   const recent = view.records.filter(record => record.hobby === view.preference);
   const last = recent.at(-1);
-  if (last?.npc && at < last.completedAt + 240_000) return undefined;
-  const options = view.options.filter(option => !option.reason && option.command.withNpc === Boolean(last && !last.npc));
+  if (allowGuide && last?.npc && at < last.completedAt + 240_000) return undefined;
+  const options = view.options.filter(option => !option.reason && option.command.withNpc === Boolean(allowGuide && last && !last.npc));
   const rank = ({ command }: typeof options[number]) => {
     if (command.site) return Number(view.progress.sites.includes(command.site)) * 4
       + Number(command.site === last?.site) * 2 + Number(command.site !== 'pier');

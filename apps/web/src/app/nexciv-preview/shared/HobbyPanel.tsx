@@ -109,6 +109,7 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
           <small>{names[plan.from]}发起{plan.rescheduledBy && ' · ' + names[plan.rescheduledBy] + '提出改约'}</small>
           {plan.status === 'missed' && plan.agreedAt !== undefined && <small>未到场 · {[plan.from,plan.to]
             .filter(id => plan.attended[id] === undefined).map(id => names[id]).join('、') || '双方未同时在场'}</small>}
+          {plan.rescheduleReason && <small>改约原因 · {plan.rescheduleReason}</small>}
           <small>{plan.invitationReason}{plan.replyReason && plan.replyReason !== plan.invitationReason ? ' · ' + plan.replyReason : ''}</small>
         </div>;
       })}

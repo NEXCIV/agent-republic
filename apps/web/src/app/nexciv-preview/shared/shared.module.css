@@ -117,6 +117,17 @@
 .lifeSocialOptions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .lifeSocialOptions button { width: 100%; white-space: normal; }
 .lifeSocialOptions small { display: block; margin-top: 4px; }
+.routinePanel { display: grid; gap: 8px; min-width: 0; padding-block: 10px; border-top: 1px solid var(--stroke); }
+.routineStatus, .routineStatus label { display: flex; align-items: center; gap: 10px; }
+.routineStatus { justify-content: space-between; font-size: 13px; }
+.routineStatus label { flex: 1; }
+.routineStatus meter { width: min(115px, 55%); accent-color: #eac451; }
+.routinePanel button[aria-pressed="true"] { color: #eac451; border-color: #d1ad57; }
+.routinePanel summary { cursor: pointer; font-size: 13px; }
+.routineEntries { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+.routineEntries li { display: grid; grid-template-columns: auto 1fr; gap: 7px; font-size: 12px; line-height: 1.5; }
+.routineEntries time, .routineEntries span, .routineReason { color: var(--muted); }
+.routineReason { display: block; font-size: 12px; }
 .hobbyPanel { min-width: 0; }
 .hobbyPanel h4 { margin: 0; }
 .hobbyPanel label, .hobbyPlan { display: grid; gap: 4px; }

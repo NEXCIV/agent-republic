@@ -1,6 +1,7 @@
 import { SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
 import { beginTogether, makeHobbyActivity, placeOf, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
+import { REST_MS } from './shared-pilot-routine';
 import type { CityPoint } from './cafe-geometry';
 import { HOBBY_PHOTO_SPOTS, OUTINGS, RUN_ROUTES, type Outing } from './shared-pilot-hobby-routes';
 
@@ -19,7 +20,7 @@ type Status = 'invited' | 'agreed' | 'active' | 'completed' | 'declined' | 'miss
 type Plan = { id: string; from: Resident; to: Resident; outing: Outing; status: Status; revision: number;
   replyFrom: Resident; createdAt: number; scheduledAt: number; deadline: number; rescheduledBy?: Resident; agreedAt?: number;
   trips: Partial<Record<Resident, string>>; attended: Partial<Record<Resident, number>>; endsAt?: number; closedAt?: number;
-  invitationReason: string; replyReason?: string };
+  invitationReason: string; replyReason?: string; rescheduleReason?: string };
 type History = { completed: number; missedByPeer: number; missedBySelf?: number; lastOutcome?: 'completed' | 'missedByPeer'; rearranged: number; lastAt: number };
 export type MeetupState = { plans: Plan[]; met: Record<string, true>; memories: Partial<Record<Resident, Partial<Record<Resident, History>>>> };
 export const emptyMeetups = (): MeetupState => ({ plans: [], met: {}, memories: {} });
@@ -41,7 +42,7 @@ function reason(history?: History) {
   return '已经遇见，兴趣相同';
 }
 export function meetupView(state: MeetupState | undefined, hobbies: HobbyState | undefined, actor: Resident, now: number,
-  free: boolean, peers: Resident[], availableAt: (who: Resident) => number, distanceTo?: (who: Resident, point: CityPoint) => number) {
+  free: boolean, peers: Resident[], availableAt: (who: Resident) => number, distanceTo?: (who: Resident, point: CityPoint) => number, tired = false) {
   const plans = (state?.plans ?? []).filter(p => participants(p).includes(actor));
   const memories = state?.memories[actor] ?? {};
   const preference = hobbies?.profiles[actor]?.preference;
@@ -55,10 +56,11 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
     if (pending.status === 'invited' && pending.replyFrom === actor) {
       const stillInterested = preference === OUTINGS[pending.outing].hobby;
       const conflicts = availableAt(actor) > pending.scheduledAt || (!free && pending.scheduledAt <= now);
-      const preferLater = conflicts || Boolean(memories[peer]?.missedByPeer && memories[peer]?.lastOutcome !== 'completed' && !pending.rescheduledBy);
+      const needsRestNow = tired && pending.scheduledAt < now + REST_MS;
+      const preferLater = conflicts || needsRestNow || Boolean(memories[peer]?.missedByPeer && memories[peer]?.lastOutcome !== 'completed' && !pending.rescheduledBy);
       add({ action: 'replyHobby', ...ticket, decision: 'accept' }, '接受', why, stillInterested && !preferLater);
-      if (!pending.rescheduledBy) add({ action: 'replyHobby', ...ticket, decision: 'later' }, '改约到稍后', conflicts ? '当前安排与活动时间冲突' : why, stillInterested && preferLater);
-      add({ action: 'replyHobby', ...ticket, decision: 'decline' }, '婉拒', stillInterested ? why : '当前兴趣已改变', !stillInterested || (conflicts && !!pending.rescheduledBy));
+      if (!pending.rescheduledBy) add({ action: 'replyHobby', ...ticket, decision: 'later' }, '改约到稍后', conflicts ? '当前安排与活动时间冲突' : needsRestNow ? '精力偏低，想先休息' : why, stillInterested && preferLater);
+      add({ action: 'replyHobby', ...ticket, decision: 'decline' }, '婉拒', stillInterested ? why : '当前兴趣已改变', !stillInterested || ((conflicts || needsRestNow) && !!pending.rescheduledBy));
     }
     if (pending.status === 'agreed' && !pending.trips[actor] && now >= pending.scheduledAt && free && !hobbies?.profiles[actor]?.activity) {
       add({ action: 'attendHobby', ...ticket }, '出发赴约', OUTINGS[pending.outing].label, true);
@@ -122,6 +124,7 @@ export function applyMeetup(state: MeetupState, actor: Resident, command: Comman
   p.replyReason = option.reason;
   if (command.decision === 'later') {
     p.rescheduledBy = actor;
+    p.rescheduleReason = option.reason;
     p.replyFrom = actor === p.to ? p.from : p.to;
     p.scheduledAt = Math.max(now + 30_000, availableAt(actor), availableAt(p.replyFrom));
     p.deadline = p.scheduledAt + WINDOW;
@@ -149,7 +152,7 @@ function memory(state: MeetupState, p: Plan, who: Resident, at: number) {
 }
 export function advanceMeetups(state: MeetupState, hobbies: HobbyState, now: number,
   arrival: (who: Resident, trip: string) => number | undefined,
-  outcome: (from: Resident, to: Resident, success: boolean, missed: Resident[]) => void) {
+  outcome: (plan: Plan, success: boolean, missed: Resident[]) => void) {
   let changed = false;
   for (const p of state.plans) {
     if (!open(p)) continue;
@@ -175,7 +178,7 @@ export function advanceMeetups(state: MeetupState, hobbies: HobbyState, now: num
       }
       p.status = 'completed';
       p.closedAt = p.endsAt;
-      outcome(p.from, p.to, true, []);
+      outcome(p, true, []);
       changed = true;
     } else if (p.status !== 'active' && now >= p.deadline) {
       const absent = p.status === 'agreed' ? both.filter(who => p.attended[who] === undefined) : [];
@@ -190,7 +193,7 @@ export function advanceMeetups(state: MeetupState, hobbies: HobbyState, now: num
       }
       p.status = 'missed';
       p.closedAt = p.deadline;
-      outcome(p.from, p.to, false, absent);
+      outcome(p, false, absent);
       changed = true;
     }
   }

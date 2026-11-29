@@ -220,6 +220,8 @@ export class SharedPilotRuntime {
       case 'peerTalk':
       case 'socialOffer':
       case 'socialReply':
+      case 'setRoutine':
+      case 'restHere':
       case 'setHobby':
       case 'inviteHobby':
       case 'replyHobby':
@@ -390,6 +392,23 @@ export class SharedPilotRuntime {
     this.store.decideFishing(connection.token, choice);
   }
 
+  private restSuggestion(connection: RuleConnection, observation: Observation) {
+    const { lifeSelf, playerNotes } = observation;
+    if (!lifeSelf.freeToTravel) return false;
+    const note = playerNotes.find(note => note.status === 'pending' && /^先休息[。！!？?]?$/.test(note.text.trim()));
+    if (!note) return false;
+    const canRest = lifeSelf.routine.energy < 90;
+    const noteId = note.id;
+    if (canRest) {
+      this.store.resolvePlayerNote(connection.token, { action: 'resolvePlayerNote', noteId, decision: 'adopted',
+        reason: '还有恢复精力的空间，我先歇一下。', activity: { action: 'restHere', requestId: randomUUID() } });
+    } else {
+      this.store.resolvePlayerNote(connection.token, { action: 'resolvePlayerNote', noteId, decision: 'skipped',
+        reason: '现在精力足够，我想继续今天的安排。' });
+    }
+    return true;
+  }
+
   tick() {
     if (this.failure) return;
     const firstObservation = this.observeConnection(this.connections[0]!);
@@ -403,19 +422,21 @@ export class SharedPilotRuntime {
         if (!(error instanceof SharedPilotError) || error.code !== 'CONFLICT') throw error;
       }
     }
-    const autoHobbies = this.store.autoHobbyResidents();
+    const autonomous = this.store.autonomousResidents();
     let hobbyStarted = false;
     for (const connection of this.connections) {
       const { residentId, token } = connection;
-      if (!autoHobbies.has(residentId) || this.modelRuns.has(residentId)
+      if (!autonomous.has(residentId) || this.modelRuns.has(residentId)
         || this.modelProfile(residentId).mcpConnected) continue;
       const observation = this.observeConnection(connection);
       const meetups = observation.lifeSelf.hobbyMeetups;
-      const command = meetups.options.find(option => option.preferred)?.command ??
+      const routine = observation.lifeSelf.routine;
+      const command = routine.enabled ? routine.next?.command : meetups.options.find(option => option.preferred)?.command ??
         (meetups.pending ? undefined : chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime));
-      if (!command) continue;
       try {
-        this.store.lifeAction(token, { ...command, requestId: randomUUID() });
+        if (routine.enabled && this.restSuggestion(connection, observation)) continue;
+        if (!command) continue;
+        this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, routine.enabled ? routine.next?.reason : undefined);
         hobbyStarted = true;
       } catch (error) {
         if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE', 'LIMIT_REACHED'].includes(error.code)) throw error;
@@ -477,7 +498,7 @@ export class SharedPilotRuntime {
   snapshot() {
     const { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life } = this.observeConnection(this.connections[0]!);
     const external = this.externallyControlled(profiles);
-    const autoHobbies = this.store.autoHobbyResidents();
+    const autonomous = this.store.autonomousResidents();
     return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life,
       engines: this.connections.map(({ residentId }) => {
         const run = this.modelRuns.get(residentId);
@@ -488,7 +509,7 @@ export class SharedPilotRuntime {
         if (!external.has(residentId)) return { residentId, driver: 'RULES' as const };
         const lastCall = this.lastExternalCallAt.get(residentId);
         const connected = lastCall !== undefined && serverTime - lastCall <= 120000;
-        if (!connected && autoHobbies.has(residentId)) {
+        if (!connected && autonomous.has(residentId)) {
           return { residentId, driver: 'RULES' as const };
         }
         return { residentId, driver: 'EXTERNAL' as const, connected };

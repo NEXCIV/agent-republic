@@ -157,7 +157,136 @@ it('chooses a partner from real contacts by availability and previous cooperatio
   expect(preferredTarget()).toBe('02');
 });
 
+sqliteTest('keeps routine settings owner-only and settles work, running and rest once after a restart', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('小满', 'builder', 'run');
+    const b = await t.claim('嘉仪', 'researcher', 'photo');
+    const command = (action: string, fields = {}) => ({ action, requestId: randomUUID(), ...fields });
+    const set = command('setRoutine', { enabled: true });
+    expect((await t.change(set)).status).toBe(401);
+    const { key } = await (await t.change({ action: 'issue' }, a.cookie)).json();
+    expect((await t.agent(key, set)).ok).toBe(false);
+    expect((await t.change(set, a.cookie)).ok).toBe(true);
+    expect((await t.change({ ...set, energy: 100 }, a.cookie)).status).toBe(400);
+    const run = command('startHobby', { hobby: 'run', withNpc: false, route: 'plaza' });
+    expect((await t.change(run, a.cookie)).ok).toBe(true);
+    const own = async () => (await t.get(a.cookie)).ownLife;
+    t.advanceTo((await own()).hobby.activity.endsAt);
+    expect((await own()).routine.energy).toBe(78);
+    expect((await t.change(command('applyJob', { jobId: 'market' }), a.cookie)).ok).toBe(true);
+    expect((await t.change(command('startShift'), a.cookie)).ok).toBe(true);
+    const shift = (await t.get(a.cookie)).life.careers['01'].shift;
+    expect((await t.change(command('restHere'), a.cookie)).ok).toBe(false);
+    t.advanceTo(shift.endsAt);
+    expect((await own()).routine.energy).toBe(46);
+    const rest = command('restHere');
+    expect((await t.change(rest, a.cookie)).ok).toBe(true);
+    const during = (await own()).routine;
+    expect(during.energy).toBe(46);
+    expect((await t.agent(key, { ...command('moveTo'), destination: { place: 'plaza' } })).ok).toBe(false);
+    t.restart();
+    t.advanceTo(during.restUntil);
+    expect((await own()).routine.energy).toBe(94);
+    expect((await t.change(rest, a.cookie)).ok).toBe(true);
+    const entries = (await own()).routine.entries as { text: string; energyChange: number }[];
+    expect(entries.filter(entry => entry.energyChange !== 0).map(entry => entry.energyChange)).toEqual([-22, -32, 48]);
+    expect((await t.get(b.cookie)).ownLife.routine).toMatchObject({ enabled: false, energy: 100, entries: [] });
+    expect(await t.get()).not.toHaveProperty('ownLife.routine');
+  } finally { t.close(); }
+});
+
+sqliteTest('supports two unattended routines, distinct jobs, and a private tip that changes what the resident does', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('夏榆', 'builder', 'run');
+    const b = await t.claim('松音', 'researcher', 'photo');
+    const send = (player: typeof a, action: string, fields = {}) => t.change({ action, requestId: randomUUID(), ...fields }, player.cookie);
+    const read = async (player: typeof a) => (await t.get(player.cookie)).ownLife.routine;
+    expect((await send(a, 'setRoutine', { enabled: true })).ok).toBe(true);
+    expect((await send(b, 'setRoutine', { enabled: true })).ok).toBe(true);
+    const clock = (await t.get()).serverTime;
+    const noteId = randomUUID();
+    const tip = { action: 'submitPlayerNote', noteId, text: '先休息' };
+    t.tick();
+    const end = (await t.get(a.cookie)).ownLife.hobby.activity.endsAt;
+    expect((await t.change(tip, a.cookie)).ok).toBe(true);
+    t.advanceTo(end);
+    t.tick();
+    const during = await read(a);
+    expect(during.restUntil).toBeGreaterThan(end);
+    expect((await t.get(a.cookie)).ownNotes[0].status).toBe('adopted');
+    expect((await t.get(b.cookie)).ownNotes).toEqual([]);
+    t.restart();
+    // The simulation is driven without either player's browser or Agent credential submitting more actions.
+    await t.get();
+    for (let time = end + 20_000; time < clock + 540_000; time += 6_000) {
+      t.advanceTo(time);
+      t.tick();
+    }
+    const runner = await read(a);
+    const photographer = await read(b);
+    expect(runner.enabled).toBe(true);
+    expect(runner.entries).toContainEqual(expect.objectContaining({ text: '结束市集店员的班次', energyChange: -32 }));
+    expect(runner.entries).toContainEqual(expect.objectContaining({ text: '休息完毕', energyChange: expect.any(Number) }));
+    expect(runner.entries).toContainEqual(expect.objectContaining({ reason: '精力偏低，休息后再出发' }));
+    expect(photographer.entries).toContainEqual(expect.objectContaining({ text: '结束码头巡护员的班次' }));
+    expect(photographer.entries).toContainEqual(expect.objectContaining({ text: '完成活动 · 北岸码头湖景' }));
+    expect(photographer.entries.some((entry: { text: string }) => entry.text.includes('市集店员'))).toBe(false);
+    expect(runner.next.label).toBeTruthy();
+    expect(photographer.next.label).toBeTruthy();
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
+sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('青禾', 'citizen', 'run');
+    const b = await t.claim('远山', 'builder', 'run');
+    const send = async (player: typeof a, action: string, fields = {}) => {
+      const response = await t.change({ action, requestId: randomUUID(), ...fields }, player.cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async () => (await t.get(a.cookie)).ownLife;
+    const { key } = await (await t.change({ action: 'issue' }, b.cookie)).json();
+    const meet = await t.agent(key, { action: 'moveTo', requestId: randomUUID(), destination: { place: 'plaza' } });
+    const begin = (await meet.json()).arrivesAt;
+    t.advanceTo(begin);
+    await t.get();
+    t.restart();
+    const baseline = readFileSync(t.file);
+    for (const tired of [false, true]) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(begin);
+      if (tired) {
+        for (let index = 0; index < 2; index++) {
+          await send(a, 'startHobby', { hobby: 'run', withNpc: false, route: 'plaza' });
+          t.advanceTo((await own()).hobby.activity.endsAt + 17_000);
+        }
+        await send(a, 'applyJob', { jobId: 'market' });
+        await send(a, 'startShift');
+        t.advanceTo((await t.get()).life.careers['01'].shift.endsAt);
+      }
+      await send(b, 'inviteHobby', { target: '01', outing: 'shore-run' });
+      await send(a, 'setRoutine', { enabled: true });
+      const before = await own();
+      expect(before.freeToTravel).toBe(true);
+      expect(before.routine.energy).toBe(tired ? 24 : 100);
+      expect(before.routine.next.command).toMatchObject({ action: 'replyHobby', decision: tired ? 'later' : 'accept' });
+      t.tick();
+      const after = await own();
+      expect(after.hobbyMeetups.plans[0]).toMatchObject(tired
+        ? { rescheduledBy: '01', rescheduleReason: '精力偏低，想先休息' } : { status: 'agreed' });
+      if (tired) {
+        t.tick();
+        expect((await own()).routine.restUntil).toBeGreaterThan(before.hobbyMeetups.plans[0].createdAt);
+      }
+    }
+  } finally { t.close(); }
+});
+
 for (const variant of [
   { names: ['初晴', '望舒'], hobby: 'photo', outing: 'plaza-photo', job: 'market' },
   { names: ['麦冬', '小满'], hobby: 'run', outing: 'shore-run', job: 'pier' },

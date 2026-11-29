@@ -2,9 +2,12 @@ import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveReque
 import { z } from 'zod';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { CITY_PLACES } from './city-movement';
-import { emptyHobbies, hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
+import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';
 import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
+
+import { ENERGY_CHANGE, FIRST_SHIFT_DELAY_MS, newRoutine, recordRoutine, REST_MS, REST_THRESHOLD, routineOf, SHIFT_INTERVAL_MS, type Routines } from './shared-pilot-routine';
+import { OUTINGS } from './shared-pilot-hobby-routes';
 
 export const CITY_JOBS = {
   cafe: { title: '咖啡摊店员', place: 'cafe', workplace: '咖啡街', description: '整理柜台，按顾客点单制作咖啡。', duration: 38_000,
@@ -26,6 +29,8 @@ const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagre
 const targetSchema = z.custom<Resident>(value => SHARED_CITY_RESIDENT_IDS.some(id => id === value));
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const lifeActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('setRoutine'), requestId, enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('restHere'), requestId }).strict(),
   z.object({ action: z.literal('applyJob'), requestId, jobId: jobSchema }).strict(),
   z.object({ action: z.literal('startShift'), requestId }).strict(),
   z.object({ action: z.literal('workStep'), requestId, step: z.union([z.literal(0), z.literal(1)]) }).strict(),
@@ -62,6 +67,7 @@ export type LifeState = {
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
   hobbies?: HobbyState;
+  routines?: Routines;
   hobbyMeetups?: MeetupState;
   socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
 };
@@ -104,15 +110,25 @@ export function emptyLife(): LifeState {
     offers: [], events: [], contacts: {}, receipts: { '01': {}, '02': {} } };
 }
 
+export function residentRoutine(life: LifeState, who: Resident) {
+  return (life.routines ??= {})[who] ??= newRoutine();
+}
+
 export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
-const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[who]?.shift?.endsAt ?? 0, life.hobbies?.profiles[who]?.activity?.endsAt ?? 0);
+const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[who]?.shift?.endsAt ?? 0, life.hobbies?.profiles[who]?.activity?.endsAt ?? 0,
+  life.routines?.[who]?.restUntil ?? 0, life.routines?.[who]?.benchUntil ?? 0);
 function ownMeetups(life: LifeState, actor: Resident, now: number, context: LifeContext) {
-  return meetupView(life.hobbyMeetups, life.hobbies, actor, now, Boolean(context.free[actor]), context.peers, who => availableAt(life,who), context.distanceTo);
+  return meetupView(life.hobbyMeetups, life.hobbies, actor, now, Boolean(context.free[actor]), context.peers, who => availableAt(life,who), context.distanceTo, routineOf(life.routines, actor).energy <= REST_THRESHOLD);
 }
 
 export function settleHobbyMeetups(life: LifeState, at: number, arrived: (who: Resident, trip: string) => number | undefined) {
   if (!life.hobbyMeetups?.plans.length) return false;
-  return advanceMeetups(life.hobbyMeetups, life.hobbies ??= emptyHobbies(), at, arrived, (from,to,success,missed) => {
+  return advanceMeetups(life.hobbyMeetups, life.hobbies ??= emptyHobbies(), at, arrived, (plan, success, missed) => {
+    const { from, to, outing, agreedAt, closedAt } = plan;
+    if (!success) for (const who of [from, to]) {
+      const detail = agreedAt === undefined ? '邀约到期未回应' : missed.includes(who) ? '自己未到场' : '未能一起开始';
+      recordRoutine(residentRoutine(life, who), closedAt!, detail + ' · ' + OUTINGS[outing].label);
+    }
     if (success) changeRelationship(life, from, to, 'invite');
     else if (missed.length === 1) {
       const absent = missed[0]!;
@@ -161,6 +177,9 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     career.experience[shift.jobId] = (career.experience[shift.jobId] ?? 0) + 1;
     career.performance[shift.jobId] = (career.performance[shift.jobId] ?? 0) + shift.nextStep + (shift.tasksDone?.length ?? 0);
     career.readyAt = shift.endsAt + SHIFT_BREAK;
+    const routine = residentRoutine(life, id);
+    routine.nextWorkAt = shift.endsAt + SHIFT_INTERVAL_MS;
+    recordRoutine(routine, shift.endsAt, '结束' + CITY_JOBS[shift.jobId].title + '的班次', { energyChange: ENERGY_CHANGE.shift });
     log(life, { residentId: id, happenedAt: shift.endsAt,
       kind: 'SHIFT_FINISHED', text: `${id} 号完成了一班${CITY_JOBS[shift.jobId].title}的工作。` });
     changed = true;
@@ -240,7 +259,7 @@ export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
 
-export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput) {
+export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput, reason?: string) {
   const receipts = life.receipts[actor] ??= {};
   const previous = receipts[action.requestId];
   const hash = JSON.stringify(action);
@@ -253,6 +272,20 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
   const career = life.careers[actor]!;
   const baseEvent = { residentId: actor, happenedAt: at };
   switch (action.action) {
+    case 'setRoutine': {
+      const routine = residentRoutine(life, actor);
+      if (action.enabled && !routine.enabled && routine.nextWorkAt === 0) routine.nextWorkAt = at + FIRST_SHIFT_DELAY_MS;
+      routine.enabled = action.enabled;
+      break;
+    }
+    case 'restHere': {
+      const routine = residentRoutine(life, actor);
+      if (!context.free[actor]) throw new LifeActionError('BUSY', '请先完成当前活动。');
+      if (routine.energy >= 100) throw new LifeActionError('CONFLICT', '精力已满。');
+      routine.restUntil = at + REST_MS;
+      recordRoutine(routine, at, '原地休息一会儿', { reason });
+      break;
+    }
     case 'inviteHobby':
     case 'replyHobby':
     case 'attendHobby': {
@@ -261,16 +294,33 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         who => availableAt(life,who), effects.newId, effects.goToHobby);
       if (!id) throw new LifeActionError('CONFLICT', '当前没有这项兴趣邀约选择，请重新观察同伴、时间和班次。');
       receipt.offerId = id;
+      const plan = life.hobbyMeetups!.plans.find(candidate => candidate.id === id)!;
+      const routine = residentRoutine(life, actor);
+      const label = action.action === 'inviteHobby' ? '发出邀约' : action.action === 'attendHobby' ? '出发赴约'
+        : { accept: '确认赴约', later: '提出改约', decline: '婉拒邀约' }[action.decision];
+      recordRoutine(routine, at, label + ' · ' + OUTINGS[plan.outing].label, { reason });
+      if (action.action === 'replyHobby' && action.decision !== 'accept') {
+        const peer = actor === plan.from ? plan.to : plan.from;
+        recordRoutine(residentRoutine(life, peer), at,
+          (action.decision === 'later' ? '对方提出改约' : '对方婉拒了邀约') + ' · ' + OUTINGS[plan.outing].label,
+          { reason: action.decision === 'later' ? plan.rescheduleReason : undefined });
+      }
       break;
     }
     case 'setHobby':
-    case 'startHobby':
       effects.hobby(action);
       break;
+    case 'startHobby': {
+      effects.hobby(action);
+      const activity = life.hobbies?.profiles[actor]?.activity;
+      if (activity) recordRoutine(residentRoutine(life, actor), at, '安排活动 · ' + activity.label, { reason });
+      break;
+    }
     case 'applyJob':
       if (career.jobId) throw new LifeActionError('CONFLICT', '请先辞去当前职业。');
       career.jobId = action.jobId;
       career.readyAt = at;
+      recordRoutine(residentRoutine(life, actor), at, '入职 · ' + CITY_JOBS[action.jobId].title, { reason });
       log(life, { ...baseEvent, kind: 'JOB_HIRED', text: `${actor} 号入职${CITY_JOBS[action.jobId].title}。` });
       break;
     case 'startShift': {
@@ -278,13 +328,16 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (!career.jobId || at < career.readyAt) throw new LifeActionError('CONFLICT', '暂无可开始的班次。');
       const arrivesAt = effects.start(career.jobId);
       career.shift = { jobId: career.jobId, arrivesAt, endsAt: arrivesAt + CITY_JOBS[career.jobId].duration, recorded: false, nextStep: 0 };
+      recordRoutine(residentRoutine(life, actor), at, '出发上班 · ' + CITY_JOBS[career.jobId].title, { reason });
       break;
     }
     case 'workStep': {
       const shift = career.shift;
       if (!shift || !canWorkStep(shift, action.step, at)) throw new LifeActionError('CONFLICT', '这项工作还未开始或已经完成。');
       shift.nextStep++;
-      log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号完成「${CITY_JOBS[shift.jobId].tasks[action.step]}」。` });
+      const task = CITY_JOBS[shift.jobId].tasks[action.step];
+      recordRoutine(residentRoutine(life, actor), at, '完成当班工作 · ' + task);
+      log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号完成「${task}」。` });
       break;
     }
     case 'workShift': {
@@ -303,6 +356,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         result = recordWork(life.workplaces ??= {}, task, at, input);
       }
       (shift.tasksDone ??= []).push(id);
+      recordRoutine(residentRoutine(life, actor), at, result);
       log(life, { ...baseEvent, kind: 'WORK_CHECKED', text: `${actor} 号${result}${result.endsWith('。') ? '' : '。'}` });
       break;
     }
@@ -394,15 +448,52 @@ export function lifeProjection(life: LifeState, at: number) {
     .map(offer => ({ participants: [offer.from, offer.to], arriveTogetherAt: offer.meetAt! - 6000, endsAt: offer.meetAt! }));
   return { careers: Object.fromEntries((Object.keys(life.careers) as Resident[]).map(id => [id, career(id)])) as Record<Resident, ReturnType<typeof career>>, events: life.events, workplaces: workplaceView(life.workplaces, at),
     hobbies: hobbyProjection(life.hobbies),
+    resting: (Object.keys(life.routines ?? {}) as Resident[]).filter(id => (life.routines?.[id]?.restUntil ?? 0) > at),
     outings, outing: outings[0] };
+}
+
+type NextActivity = { label: string; reason?: string; command?: LifeIntent };
+function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free: boolean, options: ReturnType<typeof lifeOptions>,
+  hobby: ReturnType<typeof ownHobby>, meetups: ReturnType<typeof ownMeetups>): NextActivity | undefined {
+  const routine = routineOf(life.routines, actor);
+  if (!routine.enabled) return;
+  const career = life.careers[actor]!;
+  const work = options.careerActions.find(option => !option.reason && ['workStep', 'workShift'].includes(option.command.action));
+  if (work) return { ...work, reason: '当前班次有工作可以处理' };
+  const meetup = meetups.options.find(option => option.preferred);
+  if (meetup?.command.action === 'replyHobby') return meetup;
+  if (!free) {
+    if ((routine.restUntil ?? 0) > at || (routine.benchUntil ?? 0) > at) return { label: '休息后再安排活动' };
+    if (activeShift(life, actor, at) && routine.energy + ENERGY_CHANGE.shift <= REST_THRESHOLD) {
+      return { label: '下班后休息', reason: '这班结束后精力会偏低' };
+    }
+    return { label: '先完成手头的安排' };
+  }
+  if (routine.energy <= REST_THRESHOLD) return { label: '休息一会儿', reason: '精力偏低，休息后再出发', command: { action: 'restHere' } };
+  if (meetup) return meetup;
+  if (meetups.pending) return { label: '等待约定时间或对方回应' };
+  if (at >= routine.nextWorkAt && at >= career.readyAt) {
+    if (career.jobId) return { label: '去' + CITY_JOBS[career.jobId].workplace + '上班', reason: '到了可出勤时间，精力够用', command: { action: 'startShift' } };
+    const jobId = hobby.preference === 'photo' ? 'pier' : hobby.preference === 'run' ? 'market' : 'cafe';
+    return { label: '应聘' + CITY_JOBS[jobId].title, reason: hobby.preference === 'photo' ? '巡护时可以熟悉北岸的取景点'
+      : hobby.preference === 'run' ? '市集离广场跑线近' : '附近咖啡摊有空缺', command: { action: 'applyJob', jobId } };
+  }
+  const command = chooseAutonomousHobby(hobby, at, false);
+  if (command) return { command, label: hobby.options.find(option => option.command === command)!.label, reason: '有空推进自己的兴趣目标' };
+  return { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
   const neighbors = context.peers.filter(peer => peer !== actor && context.pair(actor, peer).canTalk);
-  return { ...dialogueView(life.dialogues, actor, neighbors, at), ...lifeOptions(life, actor, at, context, input),
-    freeToTravel: Boolean(context.free[actor]), experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
+  const options = lifeOptions(life, actor, at, context, input);
+  const free = Boolean(context.free[actor]);
+  const hobby = ownHobby(life.hobbies, actor, at, free);
+  const hobbyMeetups = ownMeetups(life, actor, at, context);
+  return { ...dialogueView(life.dialogues, actor, neighbors, at), ...options,
+    freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
-    hobby: ownHobby(life.hobbies, actor, at, Boolean(context.free[actor])), hobbyMeetups: ownMeetups(life, actor, at, context),
+    hobby, hobbyMeetups,
+    routine: { ...routineOf(life.routines, actor), next: nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups) },
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };

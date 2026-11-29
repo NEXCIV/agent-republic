@@ -25,7 +25,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, ResidentSocialPanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
@@ -297,6 +297,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small></div></div>
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
+              : snapshot?.life.resting.includes(id) ? '正在休息'
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
               : rest?.stage === 'travelling' ? '前往咖啡街长椅'
               : fishing && fishing.stage !== 'completed' ? FISHING_STATUS[fishing.stage]
@@ -319,7 +320,10 @@ export function SharedCity({ children }: { children: ReactNode }) {
               }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button></div>
               {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
                 <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
-              <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'} />
+              {lifeProps && profile && <RoutinePanel {...lifeProps} residentKey={[id,profile.name,profile.avatar].join(':')}
+                usesRules={engine?.driver === 'RULES'} />}
+              <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'}
+                routineRules={engine?.driver === 'RULES' && lifeProps?.own.routine.enabled} />
             </>}
           </article>;
         })}

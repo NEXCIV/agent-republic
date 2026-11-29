@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { LAKE_ZONES } from '../../../lib/north-lake';
@@ -47,6 +47,94 @@ function useLifeAction(at: number, connected: boolean) {
   }
   const feedback = message && <p className={message.error ? styles.cafeError : styles.lifeMeta} role={message.error ? 'alert' : 'status'}>{message.text}</p>;
   return { locked, submit, feedback };
+}
+
+type ReturnWindow = { from: number; through: number };
+type ReturnCursor = { lastSeen: number; window?: ReturnWindow };
+const displayTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function useReturnWindow(residentKey: string, at: number) {
+  const [window, setWindow] = useState<ReturnWindow>();
+  const cursor = useRef<ReturnCursor | undefined>(undefined);
+  const returning = useRef(true);
+
+  useEffect(() => {
+    function noticeHidden() {
+      if (document.hidden) returning.current = true;
+    }
+    document.addEventListener('visibilitychange', noticeHidden);
+    return () => document.removeEventListener('visibilitychange', noticeHidden);
+  }, []);
+
+  useEffect(() => {
+    if (document.hidden || !at) return;
+    let previous = cursor.current;
+    if (!previous) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(residentKey) ?? 'null') as ReturnCursor | null;
+        if (saved && Number.isFinite(saved.lastSeen) && saved.lastSeen <= at) previous = saved;
+      } catch { /* A browser with blocked storage can still use the live journal. */ }
+    }
+    if (returning.current) {
+      const absence = previous && at - previous.lastSeen >= 5000 ? { from: previous.lastSeen, through: at } : previous?.window;
+      setWindow(absence);
+      returning.current = false;
+      previous = { lastSeen: at, window: absence };
+    }
+    cursor.current = { lastSeen: at, window: previous?.window };
+    try { localStorage.setItem(residentKey, JSON.stringify(cursor.current)); }
+    catch { /* Keep this browser session's checkpoint in memory. */ }
+  }, [at, residentKey]);
+
+  function markRead() {
+    if (!cursor.current) return;
+    cursor.current.window = undefined;
+    setWindow(undefined);
+    try { localStorage.setItem(residentKey, JSON.stringify(cursor.current)); }
+    catch { /* The in-page read state is still updated. */ }
+  }
+
+  return { window, markRead };
+}
+
+export function RoutinePanel({ own, at, connected, residentKey, usesRules }: LifeProps & { residentKey: string; usesRules: boolean }) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const { energy, enabled, restUntil, benchUntil, entries, next } = own.routine;
+  const away = useReturnWindow('nexciv:routine:' + residentKey, at);
+  const recent = [...entries].sort((a,b) => b.at - a.at || b.id - a.id);
+  const duringAbsence = away.window ? recent.filter(entry => entry.at > away.window!.from && entry.at <= away.window!.through) : [];
+  const resting = (restUntil ?? 0) > at;
+  const bench = (benchUntil ?? 0) > at;
+
+  return <section className={styles.routinePanel} aria-label="居民日程">
+    <div className={styles.routineStatus}><label>精力 <meter min={0} max={100} low={35} value={energy} /></label><strong>{energy} / 100</strong></div>
+    <div className={styles.cameraActions}>
+      <button type="button" aria-pressed={enabled} disabled={locked} onClick={() => void submit({ action: 'setRoutine', enabled: !enabled },
+        enabled ? '自主日程已关闭。' : '自主日程已开启。')}>自主日程</button>
+      <button type="button" disabled={locked || !own.freeToTravel || energy >= 100}
+        onClick={() => void submit({ action: 'restHere' }, '开始休息。')}>休息一会儿</button>
+    </div>
+    {feedback}
+    {(resting || bench) && <p className={styles.lifeMeta}>正在休息 · 结束后恢复精力</p>}
+    {enabled && usesRules && next && <p className={styles.lifeMeta}><strong>接下来</strong>{' '}{next.label}
+      {next.reason && <small className={styles.routineReason}>{next.reason}</small>}</p>}
+    {away.window && <div className={styles.lifeCard} aria-label="离开期间" role="region">
+      <strong>离开期间</strong>
+      {duringAbsence.length ? <RoutineEntries entries={duringAbsence} /> : <p>这段时间没有新的日程记录。</p>}
+      <button type="button" onClick={away.markRead}>标记已读</button>
+    </div>}
+    {recent.length > 0 && <details><summary>最近日程</summary><RoutineEntries entries={recent} /></details>}
+  </section>;
+}
+
+function RoutineEntries({ entries }: { entries: OwnLifeView['routine']['entries'] }) {
+  return <ol className={styles.routineEntries}>
+    {entries.slice(0, 8).map(entry => <li key={entry.id}>
+      <time dateTime={new Date(entry.at).toISOString()}>{displayTime.format(entry.at)}</time>
+      <div>{entry.text}{entry.energyChange !== 0 && <span> · 精力 {entry.energyChange > 0 ? '+' : ''}{entry.energyChange}</span>}
+        {entry.reason && <small className={styles.routineReason}>{entry.reason}</small>}</div>
+    </li>)}
+  </ol>;
 }
 
 export function CareerPanel({ own, at, connected, career, workplace, onFollow }: LifeProps & {

@@ -19,8 +19,10 @@ export const submitPlayerNoteSchema = z.object({
   action: z.literal('submitPlayerNote'), noteId, text: noteText,
 }).strict();
 
+const restHereSchema = z.object({ action: z.literal('restHere'), requestId: noteId }).strict();
+
 export const noteActivitySchema = z.union([
-  sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema.options[0], orderCoffeeSchema, inspectWorksSchema, goFishingSchema, benchRestSchema, hobbyActions[1], ...hobbyMeetupActions,
+  sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema.options[0], orderCoffeeSchema, inspectWorksSchema, goFishingSchema, benchRestSchema, restHereSchema, hobbyActions[1], ...hobbyMeetupActions,
 ]);
 const resolution = { action: z.literal('resolvePlayerNote'), noteId, reason: noteText };
 export const resolvePlayerNoteSchema = z.union([
@@ -57,6 +59,7 @@ export function noteActivityLabel(activity: NoteActivity) {
     case 'orderCoffee': return `点一杯${COFFEE_MENU[activity.drink]}`;
     case 'inspectWorks': return `巡查${WORKS_CHECKS[activity.checkId].label}`;
     case 'goFishing': return '去北岸码头钓鱼';
+    case 'restHere': return '就地休息';
     case 'restAtBench': return '到咖啡街长椅休息';
   }
 }

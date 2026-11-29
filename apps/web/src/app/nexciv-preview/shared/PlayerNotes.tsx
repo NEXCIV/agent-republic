@@ -8,7 +8,7 @@ const labels: Record<PlayerNoteView['status'], string> = {
   pending: '等待 Agent 处理', adopted: '已采纳', adapted: '已调整', skipped: '已略过', expired: '已过期',
 };
 
-export function PlayerNotes({ notes, connected }: { notes: PlayerNoteView[]; connected: boolean }) {
+export function PlayerNotes({ notes, connected, routineRules = false }: { notes: PlayerNoteView[]; connected: boolean; routineRules?: boolean }) {
   const input = useId();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -49,9 +49,9 @@ export function PlayerNotes({ notes, connected }: { notes: PlayerNoteView[]; con
     <summary>给我的 Agent 递纸条{pending && <span> · 待处理</span>}</summary>
     <div className={styles.cafeVendor}>
       <form className={styles.cafeQuestion} onSubmit={send}>
-        <label htmlFor={input}>仅你和已接入的 Agent 可见</label>
+        <label htmlFor={input}>仅你和你的 Agent 可见</label>
         <div><input id={input} value={text} onChange={event => setText(event.target.value)} maxLength={NOTE_MAX_LENGTH}
-          placeholder="比如「今天认识个新朋友」" />
+          placeholder={routineRules ? '比如「先休息」' : '比如「今天认识个新朋友」'} />
         <button type="submit" disabled={!connected || sending || pending || !text.trim()}>{sending ? '发送中' : '送出'}</button></div>
       </form>
       {last && <div className={styles.cafeReply} aria-live="polite">

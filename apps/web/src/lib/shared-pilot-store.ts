@@ -26,11 +26,12 @@ import { COUNCIL_NOTICE_APPROACH, COUNCIL_NOTICE_READING_SPOT } from './council-
 import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema, sharedTheatreView, SHARED_THEATRE_RULES, theatreSeat } from './shared-pilot-civic';
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
-  lifeProjection, registerLifeResident, ownLife, performLife, settleHobbyMeetups, type LifeState } from './shared-pilot-life';
+  lifeProjection, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type LifeState } from './shared-pilot-life';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, updateHobby, type Hobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
+import { advanceRests, ENERGY_CHANGE, recordRoutine } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
@@ -389,9 +390,12 @@ export class SharedPilotStore {
     return movement ? positionOnWalk(toWalk(movement), at) : initialPosition(id, place);
   }
 
-  autoHobbyResidents() {
-    const profiles = this.readSocial().life?.hobbies?.profiles ?? {};
-    return new Set(Object.entries(profiles).filter(([, profile]) => profile?.auto).map(([id]) => id));
+  autonomousResidents() {
+    const life = this.readSocial().life;
+    return new Set([
+      ...Object.entries(life?.hobbies?.profiles ?? {}).filter(([, profile]) => profile?.auto).map(([id]) => id),
+      ...Object.entries(life?.routines ?? {}).filter(([, routine]) => routine?.enabled).map(([id]) => id),
+    ]);
   }
 
   residentIds(): SharedPilotResidentId[] {
@@ -601,19 +605,25 @@ export class SharedPilotStore {
       const target = toWalk(move).points.at(-1);
       return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
     });
-    if (meetingChanged || lifeChanged || hobbyChanged) this.saveSocial(social);
+    const restChanged = advanceRests(social.life?.routines, at);
+    if (meetingChanged || lifeChanged || hobbyChanged || restChanged) this.saveSocial(social);
     const survey = this.readSurvey();
     if (advanceSurvey(survey, at, residents)) this.saveSurvey(survey);
     this.coffee.settle(at);
     this.fishing.settle(at);
-    const hobbies = social.life?.hobbies;
-    if (hobbies && advanceHobbies(hobbies, at, actor => Boolean(this.lifeContext(at, social, survey).free[actor]), activity => {
+    const life = social.life;
+    const hobbies = life?.hobbies;
+    if (life && hobbies && advanceHobbies(hobbies, at, actor => Boolean(this.lifeContext(at, social, survey).free[actor]), activity => {
       try {
         return startHobbyJourney(activity, destination => this.beginHobbyMove(destination, at));
       } catch (error) {
         if (!(error instanceof SharedPilotError) || !['BUSY', 'LIMIT_REACHED', 'UNREACHABLE'].includes(error.code)) throw error;
         return undefined;
       }
+    }, (who, record) => {
+      recordRoutine(residentRoutine(life, who), record.completedAt, '完成活动 · ' + record.label, {
+        energyChange: ENERGY_CHANGE[record.hobby],
+      });
     })) this.saveSocial(social);
     this.assignWorksBriefs(at);
     this.db.prepare(`UPDATE shared_pilot_works_goals SET closed_at=(
@@ -776,8 +786,8 @@ export class SharedPilotStore {
           case 'inspectWorks': this.requestInspection(token, activity); break;
           case 'goFishing': this.goFishing(token, activity); break;
           case 'restAtBench': this.restAtBench(token, activity); break;
-          case 'startHobby': case 'inviteHobby': case 'replyHobby': case 'attendHobby':
-            this.lifeAction(token, activity); break;
+          case 'restHere': case 'startHobby': case 'inviteHobby': case 'replyHobby': case 'attendHobby':
+            this.lifeAction(token, activity, undefined, resolution.reason); break;
         }
         activityLabel = noteActivityLabel(activity);
       }
@@ -858,6 +868,7 @@ export class SharedPilotStore {
 
   private requireMovementSlot(actor: SharedPilotResidentId, at: number) {
     const { life } = this.readSocial();
+    if ((life?.routines?.[actor]?.restUntil ?? 0) > at) throw new SharedPilotError('BUSY', '居民正在休息。');
     if (hobbyOccupied(life?.hobbies, actor, at)) throw new SharedPilotError('BUSY', '居民正在参加兴趣活动。');
     if (activeShift(life, actor, at)) throw new SharedPilotError('BUSY', '居民正在上班，请先结束当前班次。');
     if (activeOuting(life, actor, at)) throw new SharedPilotError('BUSY', '居民正在赴约。');
@@ -1007,6 +1018,11 @@ export class SharedPilotStore {
       }
       const [x, , z] = CAFE_BENCH_FRONT;
       this.beginMove(actor, requestId, 'cafe', at, { x, z }, '前往咖啡街长椅', { benchRest: true });
+      const social = this.readSocial();
+      const routine = residentRoutine(social.life ??= emptyLife(), actor);
+      routine.benchUntil = benchRest(this.findReceipt(actor, requestId)!, at).endsAt;
+      recordRoutine(routine, at, '前往咖啡街长椅休息');
+      this.saveSocial(social);
       this.settle(at);
       return benchRest(this.findReceipt(actor, requestId)!, at);
     });
@@ -1339,7 +1355,7 @@ export class SharedPilotStore {
     const free = (actor: SharedPilotResidentId) => {
       const last = this.lastMove(actor);
       if ((booked && isLegacyResident(actor)) || last?.completed_at === null || activeShift(social.life, actor, at) || activeOuting(social.life, actor, at)
-        || hobbyOccupied(social.life?.hobbies, actor, at)
+        || hobbyOccupied(social.life?.hobbies, actor, at) || (social.life?.routines?.[actor]?.restUntil ?? 0) > at
         || this.coffee.active(actor, at) || this.coffee.sipping(actor, at) || this.fishing.active(at, actor)
         || this.claimedWorksGoal(actor) || inspections.some(visit => visit.residentId === actor)) return false;
       if (!last) return true;
@@ -1406,7 +1422,7 @@ export class SharedPilotStore {
     });
   }
 
-  lifeAction(credential: string, input: unknown, profileResidents?: readonly SharedPilotResidentId[]) {
+  lifeAction(credential: string, input: unknown, profileResidents?: readonly SharedPilotResidentId[], ruleReason?: string) {
     return this.transaction(at => {
       const actor = this.browserOrAgent(credential, at, profileResidents);
       const parsed = lifeActionSchema.safeParse(input);
@@ -1415,6 +1431,7 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const survey = this.readSurvey();
       const request = parsed.data;
+      if (request.action === 'setRoutine' && !profileResidents) throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主日程。');
       if (this.findReceipt(actor, request.requestId) || social.requests[actor]?.[request.requestId] || survey.requests[actor]?.[request.requestId]) {
         throw new SharedPilotError('CONFLICT', '请求编号已用于另一项城市活动。');
       }
@@ -1466,7 +1483,7 @@ export class SharedPilotStore {
             moveToCafe(actor, '赴咖啡街见面', actor < peer ? '01' : '02', group),
             moveToCafe(peer, '赴咖啡街见面', actor < peer ? '02' : '01', group),
           ) + 6000,
-        }, input);
+        }, input, ruleReason);
         this.saveSocial(social);
         this.settle(at);
         return receipt;
