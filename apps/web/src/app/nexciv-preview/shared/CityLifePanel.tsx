@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, MARKET_TRAINING_SHIFTS, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
-import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
+import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_COST, STALL_LABELS, STALL_SITES, type StallSite } from '../../../lib/shared-pilot-breakfast';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
 import { HOMES, RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
 import { LIFE_GOALS, RUNS_WITH_BUDDY, type LifeGoal } from '../../../lib/shared-pilot-goals';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
-import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
+import { MARKET_ITEMS, type MarketFood } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { encounterLabel } from '../../../lib/shared-pilot-neighbors';
@@ -287,16 +287,16 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   </section>;
 }
 
-function StallCoverCard({ own, active, names, at, connected }: {
-  own?: OwnLifeView; active: NonNullable<SharedPilotView['life']['breakfastStall']>;
+function StallCoverCard({ stall, active, names, at, connected }: {
+  stall?: OwnLifeView['stall']; active: NonNullable<SharedPilotView['life']['breakfastStall']>;
   names: Record<string, string>; at: number; connected: boolean;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   type CoverTarget = NonNullable<OwnLifeView['stall']['coverage']['target']>;
   const [draft, setDraft] = useState<{ wage?: number; seconds?: typeof COVER_SECONDS[number]; target?: CoverTarget | '' }>({});
-  const view = own?.stall.coverage;
-  const isOwner = own?.stall.isSeller;
-  const cover = own?.stall.active?.cover ?? active.cover;
+  const view = stall?.coverage;
+  const isOwner = stall?.isSeller;
+  const cover = stall?.active?.cover ?? active.cover;
   const target = draft.target ?? view?.target ?? '';
   const selected = view?.candidates.find(candidate => candidate.residentId === target);
   const pending = cover?.stage === 'offered' ? cover : undefined;
@@ -367,26 +367,36 @@ function StallCoverCard({ own, active, names, at, connected }: {
   </section>;
 }
 
-function BreakfastStall({ own, active, names, at, connected }: {
-  own?: OwnLifeView; active: SharedPilotView['life']['breakfastStall']; names: Record<string, string>; at: number; connected: boolean;
+function BreakfastStall({ own, active, site, names, at, connected }: {
+  own?: OwnLifeView; active: SharedPilotView['life']['breakfastStall']; site: StallSite; names: Record<string, string>; at: number; connected: boolean;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const [quantity, setQuantity] = useState(3);
+  const [selectedFood, selectFood] = useState<MarketFood>('bread');
   const [price, setPrice] = useState(3);
   const [minutes, setMinutes] = useState<1 | 2>(2);
   const [draft, setDraft] = useState<{ id: string; price: number }>();
-  const stall = own?.stall;
-  const batch = Math.min(quantity, stall?.maxBatch ?? 0);
+  const stall = own?.storefronts[site];
+  const label = STALL_LABELS[site];
+  const product = active?.item === 'bread' && site === 'market' ? '早餐面包' : MARKET_ITEMS[active?.item ?? 'bread'].label;
+  const foods = ['bread', 'fruit'] as const;
+  const available = stall?.maxBatchByItem[selectedFood] ? selectedFood : foods.find(item => stall?.maxBatchByItem[item]) ?? selectedFood;
+  const maxBatch = stall?.maxBatchByItem[available] ?? 0;
+  const batch = Math.min(quantity, maxBatch);
+  const opening = own?.storeOpening?.site === site ? own.storeOpening : undefined;
+  const report = stall?.report && (stall.report.site ?? 'market') === site ? stall.report : undefined;
+  const purchase = stall?.purchase && (stall.purchase.site ?? 'market') === site ? stall.purchase : undefined;
+  const coverResult = stall?.coverResult && (stall.coverResult.site ?? 'market') === site ? stall.coverResult : undefined;
   const changedPrice = active && draft?.id === active.id ? draft.price : active?.price ?? 3;
   const order = stall?.order;
 
-  return <section className={styles.lifeCard} aria-label="早餐摊">
-    <strong>早餐摊</strong>
+  return <section className={styles.lifeCard} aria-label={label}>
+    <strong>{label}</strong>
     {active ? <>
       <p role="status">{names[active.operator] ?? active.operator} · {active.status === 'travelling' ? '正前往摊位' : '营业中'}</p>
-      <small role="status">早餐面包 {active.stock} 份 · 每份 {active.price} 张生活券</small>
+      <small role="status">{product} {active.stock} 份 · 每份 {active.price} 张生活券</small>
       {active.status === 'open' && <small>距收摊 {Math.ceil(Math.max(0, active.closesAt - at) / 1000)} 秒</small>}
-      <StallCoverCard own={own} active={active} names={names} at={at} connected={connected} />
+      <StallCoverCard stall={stall} active={active} names={names} at={at} connected={connected} />
       {stall?.isSeller && <>
         {stall.pendingRevenue !== undefined && <small>待收摊结算 · 营业款 {stall.pendingRevenue} 张</small>}
         <div className={styles.stallFields}>
@@ -401,38 +411,47 @@ function BreakfastStall({ own, active, names, at, connected }: {
             void submit({ action: 'closeStall', stallId: active.id, revision: active.revision }, '已收摊，账目已结算。')}>收摊并结算</button>
         </div>
       </>}
-      {stall?.visitArrival && <small role="status">正前往早餐摊</small>}
+      {stall?.visitArrival && <small role="status">正前往{label}</small>}
       {stall && !stall.isSeller && active.status === 'open' && active.stock > 0 && !stall.visitArrival &&
         (!stall.budgetFits || !stall.needsFood) && <small>{!stall.budgetFits ? '生活券不足' : '目前无需补给'}</small>}
       {order && <div className={styles.lifeButtons}><button type="button" disabled={locked} onClick={() =>
-        void submit(order, order.action === 'buyStall' ? '已购买早餐面包。' : '已出发去早餐摊。')}>
-        {order.action === 'buyStall' ? '购买早餐面包 · ' + active.price + ' 张' : '前往早餐摊'}
-      </button></div>}
+        void submit(order, order.action === 'buyStall' ? '已购买' + product + '。' : '已出发去' + label + '。')}>
+        {order.action === 'buyStall' ? '购买' + product + ' · ' + active.price + ' 张' : '前往' + label}
+      </button>{order.action === 'visitStall' && stall?.walkSeconds !== undefined &&
+        <small>步行约 {stall.walkSeconds} 秒</small>}</div>}
     </> : <p>摊位空闲</p>}
-    {stall?.coverResult && <p role="status">{stall.coverResult.status === 'completed'
-      ? (stall.coverResult.role === 'helper' ? '代班完成 · 收到 ' : '代班完成 · 已付 ') + stall.coverResult.wage + ' 张工钱'
-      : stall.coverResult.role === 'owner' ? '预留工钱已退回 · ' + stall.coverResult.wage + ' 张' : '上次代班未开始'}</p>}
-    {stall?.purchase && <small>最近购买 · 支出 {stall.purchase.paid} 张 · 精力恢复 {stall.purchase.recovered}{Boolean(stall.purchase.hungerRecovered) && ' · 饥饿减少 ' + stall.purchase.hungerRecovered}</small>}
-    {stall?.report && <div className={styles.lifeCard} role="region" aria-label="上次摆摊账目">
-      <strong>上次摆摊账目</strong>
-      <small>卖出 {stall.report.sold} / {stall.report.quantity} 份 · 剩余 {stall.report.leftover} 份</small>
-      <small>进货 {stall.report.cost} 张 · 营收 {stall.report.revenue} 张{Boolean(stall.report.wages) && ' · 工钱 ' + stall.report.wages + ' 张'}</small>
-      <p>{stall.report.balance === 0 ? '收支相抵' : (stall.report.balance > 0 ? '赚了 ' : '亏了 ') + Math.abs(stall.report.balance) + ' 张生活券'}</p>
+    {coverResult && <p role="status">{coverResult.status === 'completed'
+      ? (coverResult.role === 'helper' ? '代班完成 · 收到 ' : '代班完成 · 已付 ') + coverResult.wage + ' 张工钱'
+      : coverResult.role === 'owner' ? '预留工钱已退回 · ' + coverResult.wage + ' 张' : '上次代班未开始'}</p>}
+    {purchase && <small>最近购买 · {MARKET_ITEMS[purchase.item ?? 'bread'].label} · 支出 {purchase.paid} 张 · 精力恢复 {purchase.recovered}
+      {Boolean(purchase.hungerRecovered) && ' · 饥饿减少 ' + purchase.hungerRecovered}</small>}
+    {report && <div className={styles.lifeCard} role="region" aria-label="上次摆摊账目">
+      <strong>上次摆摊账目 · {MARKET_ITEMS[report.item ?? 'bread'].label}</strong>
+      <small>卖出 {report.sold} / {report.quantity} 份 · 剩余 {report.leftover} 份</small>
+      <small>进货 {report.cost} 张 · 营收 {report.revenue} 张{Boolean(report.wages) && ' · 工钱 ' + report.wages + ' 张'}</small>
+      {Boolean(report.returning) && <small>{report.returning} 位回头客</small>}
+      <p>{report.balance === 0 ? '收支相抵' : (report.balance > 0 ? '赚了 ' : '亏了 ') + Math.abs(report.balance) + ' 张生活券'}</p>
     </div>}
+    {opening && <small>下一场计划 · {opening.quantity} 份{MARKET_ITEMS[opening.item].label} · 每份 {opening.price} 张</small>}
     {stall && (!active || stall.isSeller) && <details>
       <summary>摆摊设置</summary>
       <div className={styles.stallSettings}>
-        <div className={styles.lifeButtons}><button type="button" disabled={locked} aria-pressed={stall.auto} onClick={() =>
-          void submit({ action: 'setStallAuto', enabled: !stall.auto }, stall.auto ? '已关闭自主摆摊。' : '已允许自主摆摊。')}>自主摆摊</button></div>
-        <small>{stall.auto && !own?.routine.enabled ? '同时开启居民的自主日程后，规则 Agent 会安排摆摊。'
-          : 'Agent 会参考上场销量决定下一次进货。'}</small>
         {!active && (stall.startIssue ? <small>{stall.startIssue}</small> : <form className={styles.stallSettings} onSubmit={event => {
           event.preventDefault();
-          void submit({ action: 'openStall', quantity: batch, price, minutes }, '已进货，正前往早餐摊。');
+          void submit({ action: 'openStall', site, item: available, quantity: batch, price, minutes }, '已进货，正前往' + label + '。');
         }}>
           <div className={styles.stallFields}>
+            <label>商品<select aria-label="商品" value={available} onChange={event => {
+              const item = event.target.value as MarketFood;
+              selectFood(item);
+              setPrice(STALL_COST[item] + (item === 'bread' ? 1 : 2));
+            }}>
+              {foods.map(item => <option key={item} value={item} disabled={stall.maxBatchByItem[item] === 0}>
+                {MARKET_ITEMS[item].label} · 进价 {STALL_COST[item]} 张
+              </option>)}
+            </select></label>
             <label>进货数量<select aria-label="进货数量" value={batch} onChange={event => setQuantity(Number(event.target.value))}>
-              {Array.from({ length: stall.maxBatch }, (_, index) => index + 1).map(value => <option key={value} value={value}>{value} 份</option>)}
+              {Array.from({ length: maxBatch }, (_, index) => index + 1).map(value => <option key={value} value={value}>{value} 份</option>)}
             </select></label>
             <label>售价<select aria-label="售价" value={price} onChange={event => setPrice(Number(event.target.value))}>
               {BREAKFAST_PRICES.map(value => <option key={value} value={value}>{value} 张</option>)}
@@ -441,7 +460,7 @@ function BreakfastStall({ own, active, names, at, connected }: {
               {BREAKFAST_MINUTES.map(value => <option key={value} value={value}>{value} 分钟</option>)}
             </select></label>
           </div>
-          <small>向后仓支付 {batch * BREAKFAST_UNIT_COST} 张生活券。收摊按整批进货结算。</small>
+          <small>向后仓支付 {batch * STALL_COST[available]} 张生活券。收摊按整批进货结算。</small>
           <div className={styles.lifeButtons}><button type="submit" disabled={locked}>进货并开摊</button></div>
         </form>)}
       </div>
@@ -450,10 +469,10 @@ function BreakfastStall({ own, active, names, at, connected }: {
   </section>;
 }
 
-export function MarketPanel({ own, at, connected, state, orders, stall, names }: {
+export function MarketPanel({ own, at, connected, state, orders, storefronts, names }: {
   own?: OwnLifeView; at: number; connected: boolean; state: SharedPilotView['life']['workplaces'];
   orders: SharedPilotView['life']['supplyOrders'];
-  stall: SharedPilotView['life']['breakfastStall']; names: Record<string, string>;
+  storefronts: SharedPilotView['life']['storefronts']; names: Record<string, string>;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const market = own?.market;
@@ -466,8 +485,14 @@ export function MarketPanel({ own, at, connected, state, orders, stall, names }:
 
   return <section className={styles.lifeCard} aria-label="市集补给">
     <strong>市集补给</strong>
-    {own && <p>余额 <strong>{own.budget.balance} 张生活券</strong></p>}
-    <BreakfastStall own={own} active={stall} names={names} at={at} connected={connected} />
+    {own && <div className={styles.lifeButtons}>
+      <p>余额 <strong>{own.budget.balance} 张生活券</strong></p>
+      <button type="button" disabled={locked} aria-pressed={own.stall.auto} onClick={() =>
+        void submit({ action: 'setStallAuto', enabled: !own.stall.auto }, own.stall.auto ? '已关闭自主摆摊。' : '已允许自主摆摊。')}>自主摆摊</button>
+    </div>}
+    {own?.stall.auto && !own.routine.enabled && <small>开启自主日程后，规则 Agent 会根据上场账目安排摆摊。</small>}
+    {STALL_SITES.map(site => <BreakfastStall key={site} site={site} own={own} active={storefronts[site]}
+      names={names} at={at} connected={connected} />)}
     <ul className={styles.marketShelves} aria-label="货架库存">
       {state.market.map(item => <li key={item.id}>
         <span>{item.label}{item.price !== undefined && <small> · {item.price} 张生活券</small>}</span>
@@ -546,16 +571,16 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
   const { familiarity, trust, tension } = (peer && own.relationships[peer]) || own.relationship;
   const neighbor = peer ? own.neighbors[peer] : undefined;
   const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : neighbor?.first ? '见过面' : '陌生';
-  const { accept: acceptCover, decline: declineCover } = own.stall.coverage;
-  const coverFrom = own.stall.active?.seller;
-  const invitation = declineCover && coverFrom && (!peer || peer === coverFrom) ? own.stall.active?.cover : undefined;
+  const invites = Object.values(own.storefronts).flatMap(({ active, coverage }) =>
+    active?.cover && coverage.decline && (!peer || peer === active.seller)
+      ? [{ seller: active.seller, site: active.site, offer: active.cover, accept: coverage.accept, decline: coverage.decline }] : []);
   const lastOffer = own.outbox.filter(offer => !peer || offer.to === peer).at(-1);
   const lastMemory = own.socialMemories.filter(memory => !peer || memory.peer === peer).at(-1);
   const withPeer = ({ from, to }: { from: string; to: string }) => !peer || from === peer || to === peer;
   const lines = own.conversations.filter(withPeer).slice(peer ? -16 : -3);
   const plans = own.plans.filter(withPeer).slice(-3);
 
-  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer && !lines.length && !plans.length && !invitation) return null;
+  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer && !lines.length && !plans.length && !invites.length) return null;
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={inboxOnly ? '社交收件' : '居民社交'}>
     <h3>{inboxOnly ? '社交收件' : `与${peer && (names[peer] ?? peer)}互动`}</h3>
     {!inboxOnly && <>
@@ -579,16 +604,16 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
         </div>)}
       </div>
     </>}
-    {invitation && declineCover && coverFrom && <div className={styles.lifeCard}>
-      <strong>{names[coverFrom] ?? coverFrom}邀请你代班</strong>
-      <small>{invitation.seconds} 秒 · 工钱 {invitation.wage} 张 · {replyTime(invitation.expiresAt, at)}内回应</small>
-      {!acceptCover && <small>当前安排或剩余时间不允许接班。</small>}
+    {invites.map(({ seller, site, offer, accept, decline }) => <div key={offer.id} className={styles.lifeCard}>
+      <strong>{names[seller] ?? seller}邀请你代班</strong>
+      <small>{STALL_LABELS[site]} · {offer.seconds} 秒 · 工钱 {offer.wage} 张 · {replyTime(offer.expiresAt, at)}内回应</small>
+      {!accept && <small>当前安排或剩余时间不允许接班。</small>}
       <div className={styles.lifeButtons}>
-        {acceptCover && <button type="button" disabled={locked}
-          onClick={() => void submit(acceptCover, '已接班，前往早餐摊。')}>接下代班</button>}
-        <button type="button" disabled={locked} onClick={() => void submit(declineCover, '已婉拒代班。')}>婉拒代班</button>
+        {accept && <button type="button" disabled={locked}
+          onClick={() => void submit(accept, '已接班，前往' + STALL_LABELS[site] + '。')}>接下代班</button>}
+        <button type="button" disabled={locked} onClick={() => void submit(decline, '已婉拒代班。')}>婉拒代班</button>
       </div>
-    </div>}
+    </div>)}
     {lastOffer && <p className={styles.lifeMeta}>{names[lastOffer.to] ?? lastOffer.to} · {CITY_SOCIAL[lastOffer.verb]} · {
       lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
     }</p>}

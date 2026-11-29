@@ -1316,6 +1316,99 @@ sqliteTest('asks the resident who actually covered before, scopes the offer, and
   } finally { t.close(); }
 });
 
+sqliteTest('lets two stores trade concurrently and changes the shopper and next opening from actual prices and sales', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('晴川', 'service');
+    const b = await t.claim('山橙', 'builder');
+    const c = await t.claim('阿湾', 'citizen');
+    const act = (cookie: string, action: object) => t.change({ requestId: randomUUID(), ...action }, cookie);
+    const send = async (cookie: string, action: object) => {
+      const response = await act(cookie, action);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const shops = async () => (await t.get()).life.storefronts;
+    for (let i = 0; i < 5; i++) {
+      await send(c.cookie, { action: 'startHobby', hobby: 'run', route: 'plaza', withNpc: false });
+      t.advanceTo((await own(c.cookie)).hobby.activity.endsAt + 17_000);
+    }
+    expect((await own(c.cookie)).routine.energy).toBe(0);
+    const open = { action: 'openStall', quantity: 1, minutes: 2 };
+    await send(a.cookie, { ...open, site: 'market', item: 'bread', price: 2 });
+    expect((await act(b.cookie, { ...open, site: 'market', item: 'fruit', price: 3 })).status).toBe(409);
+    expect((await act(b.cookie, { ...open, site: 'plaza', item: 'fruit', price: 3, cost: 0 })).status).toBe(400);
+    await send(b.cookie, { ...open, site: 'plaza', item: 'fruit', price: 3 });
+    const start = Math.max((await shops()).market.opensAt, (await shops()).plaza.opensAt);
+    t.advanceTo(start);
+    const original = await shops();
+    expect(original).toMatchObject({
+      market: { seller: '01', status: 'open', item: 'bread', stock: 1 },
+      plaza: { seller: '02', status: 'open', item: 'fruit', stock: 1 },
+    });
+    expect((await own(a.cookie)).budget.balance).toBe(10);
+    expect((await own(b.cookie)).budget.balance).toBe(9);
+    expect((await act(a.cookie, { action: 'closeStall', stallId: original.plaza.id, revision: 1 })).status).toBe(409);
+    expect((await act(c.cookie, { action: 'buyStall', stallId: original.market.id, revision: 1 })).status).toBe(409);
+    await send(c.cookie, { action: 'setRoutine', enabled: true });
+    const next = async () => (await own(c.cookie)).routine.next;
+    const changePrice = (price: number) => send(a.cookie, { action: 'priceStall', stallId: original.market.id, revision: 1, price });
+    expect((await next()).command.stallId).toBe(original.market.id);
+    t.restart();
+    const baseline = readFileSync(t.file);
+
+    await changePrice(8);
+    expect((await next()).command.stallId).toBe(original.plaza.id);
+    t.tick();
+    const redirected = (await t.get()).residents.find(r => r.residentId === 'P3').movement;
+    expect(redirected.locationLabel).toBe('广场摊位');
+    t.advanceTo(redirected.arrivesAt);
+    await send(c.cookie, (await next()).command);
+    expect((await own(c.cookie)).stall.purchase).toMatchObject({ item: 'fruit', site: 'plaza', paid: 3, recovered: 34 });
+    expect((await shops()).market.stock).toBe(1);
+    expect((await shops()).plaza.stock).toBe(0);
+    t.restart();
+    writeFileSync(t.file, baseline);
+    t.advanceTo(start);
+    const order = (await next()).command;
+    expect(order).toMatchObject({ action: 'visitStall', stallId: original.market.id });
+    t.tick();
+    const trip = (await t.get()).residents.find(r => r.residentId === 'P3').movement;
+    expect(trip.locationLabel).toBe('早餐摊');
+    t.advanceTo(trip.arrivesAt);
+    const buy = (await next()).command;
+    expect(buy).toMatchObject({ action: 'buyStall', stallId: original.market.id });
+    expect((await act(c.cookie, { ...buy, revision: 0 })).status).toBe(400);
+    const once = { ...buy, requestId: randomUUID() };
+    await send(c.cookie, once);
+    await send(c.cookie, once);
+    expect((await shops()).market.stock).toBe(0);
+    expect((await shops()).plaza.stock).toBe(1);
+    expect((await own(c.cookie)).budget.balance).toBe(10);
+    expect((await own(a.cookie)).budget.balance).toBe(12);
+    expect((await next()).command.stallId).toBe(original.plaza.id);
+    await send(a.cookie, { action: 'closeStall', stallId: original.market.id, revision: 2 });
+    t.advanceTo(original.plaza.closesAt + 90_000);
+    const seller = await own(a.cookie);
+    const unsold = await own(b.cookie);
+    expect(seller.stall.report).toMatchObject({ sold: 1, revenue: 2, balance: 0, site: 'market' });
+    expect(unsold.stall.report).toMatchObject({ sold: 0, revenue: 0, balance: -3, item: 'fruit', site: 'plaza' });
+    await send(b.cookie, { action: 'setStallAuto', enabled: true });
+    expect((await own(b.cookie)).storeOpening).toMatchObject({ site: 'market', item: 'fruit', quantity: 1 });
+
+    await send(a.cookie, { ...open, site: 'market', item: 'bread', price: 2 });
+    const reopened = (await shops()).market;
+    t.advanceTo(reopened.opensAt);
+    await send(c.cookie, { action: 'buyStall', stallId: reopened.id, revision: reopened.revision });
+    await send(a.cookie, { action: 'closeStall', stallId: reopened.id, revision: 2 });
+    expect((await own(a.cookie)).stall.report.returning).toBe(1);
+    t.restart();
+    expect((await own(a.cookie)).stall.report.sold).toBe(1);
+    expect((await own(b.cookie)).stall.report.leftover).toBe(1);
+    expect(await shops()).toEqual({ market: null, plaza: null });
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

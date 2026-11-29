@@ -1,5 +1,6 @@
 import { SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
+import type { StallSite } from './shared-pilot-breakfast';
 
 export const COVER_SECONDS = [15, 30] as const;
 export const COVER_MAX_WAGE = 8;
@@ -25,7 +26,7 @@ type Assignment = { helper: Resident; tripId: string; arrivesAt: number; endsAt:
 export type StallCover = Terms & ({ stage: 'offered' | 'expired' | 'cancelled' | 'declined' } | (Assignment & { stage: 'travelling' | 'covering' }));
 type CoverStall = { id: string; seller: Resident; arrived: boolean; closesAt: number; stock: number; cover?: StallCover };
 export type StallCoverReceipt = {
-  role: 'owner' | 'helper'; status: 'expired' | 'cancelled' | 'declined' | 'completed'; wage: number; at: number; partner?: Resident;
+  role: 'owner' | 'helper'; status: 'expired' | 'cancelled' | 'declined' | 'completed'; wage: number; at: number; partner?: Resident; site?: StallSite;
 };
 
 export function coverAssigned(cover: StallCover | undefined): cover is StallCover & Assignment {

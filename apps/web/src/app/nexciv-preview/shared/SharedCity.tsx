@@ -27,6 +27,7 @@ import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
 import { CareerPanel, HousingPanel, MarketPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
+import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
 
@@ -263,6 +264,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const shift = career?.shift;
           const jobStatus = shift?.stage === 'working' ? `正在${CITY_JOBS[shift.jobId].workplace}值班`
             : shift?.stage === 'travelling' ? `前往${CITY_JOBS[shift.jobId].workplace}上班` : undefined;
+          const storefront = snapshot && Object.values(snapshot.life.storefronts).find(shop => shop?.operator === id && shop.status === 'open');
           const hobby = snapshot?.life.hobbies.activities.find(activity => activity.residentId === id);
           const hobbyStatus = hobby?.stage === 'inviting' ? '等待阿榆回复' : hobby?.stage === 'travelling' ? `前往${hobby.label}`
             : hobby?.stage === 'active' ? (hobby.hobby === 'run' ? '在中央广场跑步' : `正在取景 · ${hobby.label}`) : undefined;
@@ -298,8 +300,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
               : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
-              : snapshot?.life.breakfastStall?.operator === id && snapshot.life.breakfastStall.status === 'open'
-                ? (snapshot.life.breakfastStall.seller === id ? '正在经营早餐摊' : '正在早餐摊代班')
+              : storefront ? (storefront.seller === id ? '正在经营' + STALL_LABELS[storefront.site] : '正在' + STALL_LABELS[storefront.site] + '代班')
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.homeResting.includes(id) ? '在家休息'
               : snapshot?.life.resting.includes(id) ? '正在休息'
@@ -375,7 +376,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
         {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
           connected={status === 'live'} state={snapshot.life.workplaces} orders={snapshot.life.supplyOrders}
-          stall={snapshot.life.breakfastStall} names={residentNames} />}
+          storefronts={snapshot.life.storefronts} names={residentNames} />}
         {snapshot && (atWorkplace === 'pier' || atWorkplace === 'theatre') &&
           <WorkplaceStatus workplace={atWorkplace} state={snapshot.life.workplaces} />}
         {lifeProps && ownCareer && (atWorkplace || (ownResident && selectedResident === ownResident)) && <CareerPanel
