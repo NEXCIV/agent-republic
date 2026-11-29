@@ -332,6 +332,56 @@ sqliteTest('lets three accounts choose their own peers, work independently and k
   } finally { test.close(); }
 });
 
+sqliteTest('lets new neighbors converse privately and records a confirmed plan only when both actually arrive', async () => {
+  const test = city();
+  try {
+    const a = await test.claim('林舟', 'researcher');
+    const b = await test.claim('予安', 'builder');
+    const c = await test.claim('乔麦', 'service');
+    const talk = (cookie: string, target: string, text: string, extra: object = {}) =>
+      test.change({ action: 'peerTalk', requestId: randomUUID(), target, text, ...extra }, cookie);
+    expect((await talk(c.cookie, '02', '你那里有多远？')).status).toBe(409);
+    expect((await talk(c.cookie, 'P3', '我在广场。')).ok).toBe(false);
+    const hello = await talk(c.cookie, '01', '我想去码头看看水纹，你想一起去吗？', { planPlace: 'pier' });
+    expect(hello.status).toBe(200);
+    const { lineId } = await hello.json();
+    const { key: modelKey } = await (await test.change({ action: 'issue' }, a.cookie)).json();
+    const choices = model.modelChoices(await (await test.agent(modelKey)).json());
+    const answer = { choice: 'talk:P3:' + lineId, text: '好，我也想观察水纹。', planDecision: 'accept' };
+    expect(model.parseModelDecision(JSON.stringify(answer), choices)).toEqual(answer);
+    expect(model.parseModelDecision(JSON.stringify({ ...answer, target: '02' }), choices)).toBeUndefined();
+    expect(model.parseModelDecision(JSON.stringify({ ...answer, planPlace: 'pier' }), choices)).toBeUndefined();
+    expect((await talk(c.cookie, '01', '我替你答应。', { replyTo: lineId, planDecision: 'accept' })).ok).toBe(false);
+    expect((await talk(b.cookie, 'P3', '我也答应。', { replyTo: lineId, planDecision: 'accept' })).ok).toBe(false);
+    expect((await talk(a.cookie, 'P3', 'https://example.test', { replyTo: lineId })).ok).toBe(false);
+    expect((await talk(a.cookie, 'P3', '好，我也想观察水纹。', { replyTo: lineId, planDecision: 'accept' })).status).toBe(200);
+    const bystander = await test.get(b.cookie);
+    expect(JSON.stringify(bystander)).not.toContain('我想去码头看看水纹');
+    expect(bystander.ownLife.conversations).toEqual([]);
+    expect(bystander.ownLife.plans).toEqual([]);
+    expect((await test.get(c.cookie)).ownLife.plans[0].status).toBe('agreed');
+    const travel = async (cookie: string) => {
+      const { key } = await (await test.change({ action: 'issue' }, cookie)).json();
+      const response = await test.agent(key, { action: 'moveTo', destination: { place: 'pier' }, requestId: randomUUID() });
+      expect(response.ok).toBe(true);
+      test.advanceTo((await response.json()).arrivesAt);
+    };
+    await travel(a.cookie);
+    expect((await test.get(a.cookie)).ownLife.plans[0].status).toBe('agreed');
+    await travel(c.cookie);
+    await travel(b.cookie);
+    test.restart();
+    const after = await test.get(c.cookie);
+    const positions = after.residents.map((resident: { position: number[] }) => resident.position as [number, number, number]);
+    for (const [i, p] of positions.entries()) for (const q of positions.slice(i + 1)) {
+      expect(Math.hypot(p[0] - q[0], p[2] - q[2])).toBeGreaterThanOrEqual(1);
+    }
+    expect(after.ownLife.conversations.map((line: { from: string }) => line.from)).toEqual(['P3','01']);
+    expect(after.ownLife.plans[0].status).toBe('fulfilled');
+    expect(after.life.events.filter((e: { kind: string }) => e.kind === 'PLAN_FULFILLED')).toHaveLength(1);
+  } finally { test.close(); }
+});
+
 sqliteTest('migrates a two-resident v13 city and preserves its pending private invitation and sessions', async () => {
   const test = city();
   try {

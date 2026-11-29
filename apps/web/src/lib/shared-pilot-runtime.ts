@@ -217,6 +217,7 @@ export class SharedPilotRuntime {
       case 'workShift':
       case 'takeJobLeave':
       case 'quitJob':
+      case 'peerTalk':
       case 'socialOffer':
       case 'socialReply':
       case 'setHobby':

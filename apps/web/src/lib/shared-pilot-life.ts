@@ -1,5 +1,7 @@
 import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
+import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
+import { CITY_PLACES } from './city-movement';
 import { hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyState } from './shared-pilot-hobbies';
 import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
@@ -31,6 +33,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('quitJob'), requestId }).strict(),
   z.object({ action: z.literal('socialOffer'), requestId, verb: verbSchema, target: targetSchema }).strict(),
   z.object({ action: z.literal('socialReply'), requestId, offerId: z.string().uuid(), decision: z.enum(['accept', 'decline']) }).strict(),
+  peerTalkSchema,
   ...hobbyActions,
 ]);
 export type LifeAction = z.infer<typeof lifeActionSchema>;
@@ -45,12 +48,13 @@ type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; creat
   status: OfferStatus; group?: number; meetAt?: number };
 type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
-  kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL'; verb?: SocialVerb };
-type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
+  kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL' | 'PEER_SPOKE' | 'PLAN_AGREED' | 'PLAN_FULFILLED'; verb?: SocialVerb };
+type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; lineId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
 
 export type LifeState = {
   revision: number;
   careers: Record<Resident, Career>; relationships: Record<Resident, Relationship>; offers: Offer[]; events: LifeEvent[];
+  dialogues?: CityDialogues;
   peerRelations?: Partial<Record<Resident, Partial<Record<Resident, Relationship>>>>;
   contacts: Record<string, number>;
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
@@ -58,7 +62,7 @@ export type LifeState = {
   hobbies?: HobbyState;
   socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
 };
-type PairContext = { near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
+type PairContext = { canTalk: boolean; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
 export type LifeContext = { free: Record<string, boolean>; peers: Resident[]; meetingGroup: number | undefined; pair: (actor: Resident, peer: Resident) => PairContext };
 export const CITY_SOCIAL_RANGE = 12;
 const SOCIAL_WAIT = 60_000;
@@ -123,8 +127,12 @@ function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
     .sort((a, b) => a.happenedAt - b.happenedAt).slice(-30);
 }
 
-export function advanceLife(life: LifeState, at: number) {
-  let changed = false;
+export function advanceLife(life: LifeState, at: number, arrival: Parameters<typeof settlePlans>[2]) {
+  let changed = settlePlans(life.dialogues, at, arrival, (plan, at) => {
+    log(life, { kind: 'PLAN_FULFILLED', residentId: plan.from, target: plan.to, happenedAt: at,
+      text: `${plan.from} 和 ${plan.to} 都已抵达${CITY_PLACES[plan.place]}，完成了两人的约定。` });
+    changeRelationship(life, plan.from, plan.to, 'invite');
+  });
   for (const id of Object.keys(life.careers) as Resident[]) {
     const career = life.careers[id]!;
     const shift = career.shift;
@@ -279,6 +287,20 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       else career.readyAt = at + LEAVE_MS;
       break;
     }
+    case 'peerTalk': {
+      const peer = action.target;
+      if (peer === actor || !context.peers.includes(peer)) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
+      if (!context.pair(actor, peer).canTalk) throw new LifeActionError('UNREACHABLE', '两位居民需要在附近停下来才能当面说话。');
+      const id = effects.newId();
+      const issue = recordTalk(life.dialogues ??= {}, actor, action, at, id);
+      if (issue) throw new LifeActionError('CONFLICT', issue);
+      receipt.lineId = id;
+      const plan = action.planDecision === 'accept' ? life.dialogues[dialogueKey(actor, peer)]?.plans.find(p => p.status === 'agreed') : undefined;
+      log(life, { ...baseEvent, target: peer, kind: plan ? 'PLAN_AGREED' : 'PEER_SPOKE', text: plan
+        ? `${actor} 与 ${peer} 约好前往${CITY_PLACES[plan.place]}。`
+        : `${actor} 正在与 ${peer} 交谈。` });
+      break;
+    }
     case 'socialOffer': {
       const peer = action.target;
       if (actor === peer || !context.peers.includes(peer)) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
@@ -345,7 +367,9 @@ export function lifeProjection(life: LifeState, at: number) {
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
-  return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
+  const neighbors = context.peers.filter(peer => peer !== actor && context.pair(actor, peer).canTalk);
+  return { ...dialogueView(life.dialogues, actor, neighbors, at), ...lifeOptions(life, actor, at, context, input),
+    freeToTravel: Boolean(context.free[actor]), experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
     hobby: ownHobby(life.hobbies, actor, at, Boolean(context.free[actor])),
     socialMemories: life.socialMemories?.[actor] ?? [],

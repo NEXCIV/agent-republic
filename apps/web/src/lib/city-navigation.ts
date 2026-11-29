@@ -81,6 +81,15 @@ export function sharedArrivalPoint(number: number) {
   return pointAlongPath(marketPoints, (number - 2) * .95);
 }
 
+// Allocate standing room on the surveyed boardwalk, within sight of the pier.
+const dockStandingPoints = surveyed(shore.points)
+  .filter(([x, , z]) => Math.abs(x - locations.pier[0]) < .01 && z <= -179 && z >= -189)
+  .sort((a, b) => Math.abs(a[2] + 186) - Math.abs(b[2] + 186));
+
+export function dockArrivalPoint(occupied: CityPoint[]) {
+  return dockStandingPoints.find(p => occupied.every(q => routeDistance(p, q) >= 1.2));
+}
+
 export function cityRestingPoint(place?: string, observer = false) {
   if (place === 'bench') return CAFE_BENCH_FRONT;
   if (place === 'pier') return observer ? locations.pier : FISHING_SPOT;

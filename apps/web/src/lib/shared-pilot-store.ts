@@ -8,7 +8,7 @@ import {
 } from '@agent-republic/domain';
 import { CAFE_BENCH_FRONT, type CityPoint } from './cafe-geometry';
 import { positionOnWalk, type CityWalk } from './city-movement';
-import { CITY_MAP, planCityWalk, sharedArrivalPoint } from './city-navigation';
+import { CITY_MAP, dockArrivalPoint, planCityWalk, sharedArrivalPoint } from './city-navigation';
 import { advanceSocial, emptySocialState, CAFE_MEETING_GROUPS, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
 import { SHARED_AVATARS, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
@@ -17,7 +17,7 @@ import { CAFE_ORDERS_TABLE, coffeeQueuePoint, cafePose, coffeeCanSip, coffeeTask
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVEY_OBSERVATION_MS, WORKS_CHECKS, WORKS_GOALS_TABLE,
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
   type InspectionRoute, type WorksBrief, type WorksCheck, type WorksGoalRow } from './shared-pilot-works';
-import { FISHING_TABLE, fishingWaitPoint, FishingVisits, fishingOutcome, fishingPose, goFishingSchema } from './shared-pilot-fishing';
+import { FISHING_STATUS, FISHING_TABLE, fishingWaitPoint, FishingVisits, fishingOutcome, fishingPose, goFishingSchema } from './shared-pilot-fishing';
 import { lakeDecisionSchema } from './north-lake-trip';
 import { explorationActionSchema, explorationScenes, explorationView, type FirstExplorationObservation } from './shared-pilot-exploration';
 import { noteActivityLabel, playerNoteView, resolvePlayerNoteSchema, submitPlayerNoteSchema } from './shared-pilot-notes';
@@ -575,7 +575,12 @@ export class SharedPilotStore {
     const social = this.readSocial();
     const residents = this.socialResidents(at).filter(row => isLegacyResident(row.residentId));
     const meetingChanged = advanceSocial(social, at, residents);
-    const lifeChanged = social.life && advanceLife(social.life, at);
+    const lifeChanged = social.life && advanceLife(social.life, at, (who, where, since) => {
+      const move = this.lastMove(who);
+      if (!move || move.completed_at === null || move.started_at < since || move.destination !== where) return;
+      const target = toWalk(move).points.at(-1);
+      return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
+    });
     if (meetingChanged || lifeChanged) this.saveSocial(social);
     const survey = this.readSurvey();
     if (advanceSurvey(survey, at, residents)) this.saveSurvey(survey);
@@ -793,8 +798,19 @@ export class SharedPilotStore {
       }
       const anchor = isLegacyResident(actor) && social.meeting?.status === 'accepted' ? meetingPoint(actor) : undefined;
       const checkpoint = isLegacyResident(actor) && survey.task?.status === 'accepted' ? SURVEY_CHECKPOINTS[actor] : undefined;
-      const target = checkpoint ? { x: checkpoint.x, z: checkpoint.z } : anchor ? { x: anchor[0], z: anchor[2] }
-        : destination.place === 'pier' ? { x: 71, z: -186 } : destination;
+      let target: Parameters<typeof planCityWalk>[1] = destination;
+      if (checkpoint) target = { x: checkpoint.x, z: checkpoint.z };
+      else if (anchor) target = { x: anchor[0], z: anchor[2] };
+      else if (destination.place === 'pier') {
+        const occupied = this.socialResidents(at).filter(r => r.residentId !== actor).flatMap(r => {
+          const last = this.lastMove(r.residentId);
+          const end = last?.destination === 'pier' && last.completed_at === null ? toWalk(last).points.at(-1) : undefined;
+          return end ? [r.position, end] : [r.position];
+        });
+        const spot = dockArrivalPoint(occupied);
+        if (!spot) throw new SharedPilotError('BUSY', '码头步道上暂时没有空位。');
+        target = { x: spot[0], z: spot[2] };
+      }
       this.beginMove(actor, requestId, destination.place, at, target, checkpoint ? `共同调研 · ${checkpoint.label}` : anchor ? '咖啡街会面'
         : destination.place === 'pier' ? '北岸码头' : undefined);
       this.settle(at); // A zero-distance route completes immediately, once.
@@ -1315,6 +1331,7 @@ export class SharedPilotStore {
     if (meetingActive(social.meeting)) occupiedGroups.add(0);
     const meetingGroup = Array.from({ length: CAFE_MEETING_GROUPS }, (_, i) => i).find(i => !occupiedGroups.has(i));
     const positions = new Map(residents.map(row => [row.residentId, row.position]));
+    const walking = new Set(residents.filter(row => row.moving).map(row => row.residentId));
     return {
       free: Object.fromEntries(residents.map(row => [row.residentId, free(row.residentId)])),
       peers: residents.map(row => row.residentId), meetingGroup,
@@ -1322,7 +1339,8 @@ export class SharedPilotStore {
         const a = positions.get(actor)!;
         const b = positions.get(peer)!;
         const nearPlace = (place: SharedPilotPlaceId) => [a, b].every(p => localDistance(p, point(place)) <= 18);
-        return { near: localDistance(a, b) <= CITY_SOCIAL_RANGE, atCafe: nearPlace('cafe'),
+        const near = localDistance(a, b) <= CITY_SOCIAL_RANGE;
+        return { canTalk: near && profiles.has(actor) && profiles.has(peer) && !walking.has(actor) && !walking.has(peer), near, atCafe: nearPlace('cafe'),
           playerPair: profiles.has(actor) && profiles.has(peer),
           helpAvailable: nearPlace('works') && inspections.length < Object.keys(WORKS_CHECKS).length };
       },
@@ -1624,10 +1642,12 @@ export class SharedPilotStore {
         if (peer.residentId === viewerResidentId || distance > 22) return [];
         const shift = social.life?.careers[peer.residentId]?.shift;
         const working = shift && at >= shift.arrivesAt && at < shift.endsAt;
+        const fishingVisit = fishing.visits.find(visit => visit.residentId === peer.residentId && visit.stage !== 'completed');
         return [{ id: `resident.${peer.residentId}`, kind: 'resident' as const, metres: Math.round(distance),
           name: profiles.find(profile => profile.residentId === peer.residentId)?.name ?? `${peer.residentId} 号居民`,
           activity: peer.movement?.status === 'walking' ? '正在路上' : working ? `正在${CITY_JOBS[shift.jobId].workplace}当班`
             : activeOuting(social.life, peer.residentId, at) ? '正在咖啡街赴约'
+            : fishingVisit ? FISHING_STATUS[fishingVisit.stage]
             : hobbyOccupied(social.life?.hobbies, peer.residentId, at) ? '正在参加兴趣活动' : '可以尝试邀请会面' }];
       })];
       const firstTrip = social.firstExplorations?.[viewerResidentId];

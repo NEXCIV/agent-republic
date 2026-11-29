@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { LAKE_ZONES } from '../../../lib/north-lake';
+import { CITY_PLACES } from '../../../lib/city-movement';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import styles from './shared.module.css';
 
@@ -127,8 +128,11 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
   const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : '陌生';
   const lastOffer = own.outbox.filter(offer => !peer || offer.to === peer).at(-1);
   const lastMemory = own.socialMemories.filter(memory => !peer || memory.peer === peer).at(-1);
+  const withPeer = ({ from, to }: { from: string; to: string }) => !peer || from === peer || to === peer;
+  const lines = own.conversations.filter(withPeer).slice(peer ? -16 : -3);
+  const plans = own.plans.filter(withPeer).slice(-3);
 
-  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer) return null;
+  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer && !lines.length && !plans.length) return null;
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={inboxOnly ? '社交收件' : '居民社交'}>
     <h3>{inboxOnly ? '社交收件' : `与${peer && (names[peer] ?? peer)}互动`}</h3>
     {!inboxOnly && <>
@@ -154,6 +158,14 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
       <p>在咖啡街和{names[lastMemory.peer] ?? lastMemory.peer}见了面。</p>
       <time dateTime={new Date(lastMemory.happenedAt).toISOString()}>{new Date(lastMemory.happenedAt).toLocaleString('zh-CN')}</time>
     </div>}
+    {lines.length > 0 && <div className={styles.lifeCard}>
+      <strong>最近交谈</strong>
+      {lines.map(line => <p key={line.id}><small>{names[line.from] ?? line.from} 对 {names[line.to] ?? line.to}</small> {line.text}</p>)}
+    </div>}
+    {plans.map(plan => <div key={plan.id} className={styles.lifeCard}>
+      <strong>{CITY_PLACES[plan.place]} · {({ proposed: '等待回应', agreed: '已约定', fulfilled: '双方已赴约', expired: '已过期', declined: '已婉拒' })[plan.status]}</strong>
+      <small>{names[plan.from] ?? plan.from} 与 {names[plan.to] ?? plan.to}</small>
+    </div>)}
     {own.inbox.filter(offer => !peer || offer.from === peer).map(offer => <div key={offer.id} className={styles.lifeCard}>
       <strong>{names[offer.from] ?? offer.from}发来「{CITY_SOCIAL[offer.verb]}」</strong>
       <small>还可回应 {replyTime(offer.deadline, at)}{!offer.canAccept && ' · 在相关地点空闲时可接受'}</small>
