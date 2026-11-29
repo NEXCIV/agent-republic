@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
@@ -181,14 +182,47 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   </section>;
 }
 
+export function MarketPanel({ own, at, connected, state }: {
+  own?: OwnLifeView; at: number; connected: boolean; state: SharedPilotView['life']['workplaces'];
+}) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const market = own?.market;
+  const visit = market?.visit;
+  const travelling = market?.stage === 'travelling';
+  const atMarket = market?.stage === 'atMarket';
+
+  return <section className={styles.lifeCard} aria-label="市集补给">
+    <strong>市集补给</strong>
+    <ul className={styles.marketShelves} aria-label="货架库存">
+      {state.market.map(item => <li key={item.id}>
+        <span>{item.label}</span><small>{item.stock === 0 ? '缺货' : item.stock + ' / ' + item.capacity}
+          {item.waiting > 0 && ' · ' + item.waiting + ' 人等候'}</small>
+      </li>)}
+    </ul>
+    {feedback}
+    {travelling && <p role="status">正在前往街角市集</p>}
+    {atMarket && visit && <>
+      <p role="status">想领{MARKET_ITEMS[visit.item].label} · 还可等 {Math.ceil(Math.max(0, visit.deadline - at) / 1000)} 秒</p>
+      {visit.waitUntil && visit.waitUntil > at && <small>正在等补货</small>}
+      <div className={styles.lifeButtons}>{market.choices.map(option => <button type="button" key={option.command.choice}
+        disabled={locked} title={option.reason} onClick={() => void submit(option.command, '已更新市集安排。')}>{option.label}</button>)}</div>
+    </>}
+    {market?.stage === 'idle' && <>
+      {visit?.result === 'supplied' && <small role="status">已领取{MARKET_ITEMS[visit.item].label} · 精力恢复 {visit.recovered}</small>}
+      {(visit?.result === 'left' || visit?.result === 'expired') && <small>这次已离开市集</small>}
+      {market.canVisit ? <div className={styles.lifeButtons}>
+        {(['bread','fruit'] as const).map(item => <button type="button" key={item} disabled={locked}
+          onClick={() => void submit({ action: 'goToMarket', item }, '已安排市集行程。')}>前往领{MARKET_ITEMS[item].label}</button>)}
+      </div> : <small>{(own?.routine.energy ?? 100) >= 100 ? '精力已满' : market.readyAt > at
+        ? '下次可领取还有 ' + Math.ceil((market.readyAt - at) / 1000) + ' 秒' : '完成手头的安排后可前往'}</small>}
+    </>}
+  </section>;
+}
+
 export function WorkplaceStatus({ workplace, state }: {
-  workplace: 'market' | 'pier' | 'theatre';
+  workplace: 'pier' | 'theatre';
   state: SharedPilotView['life']['workplaces'];
 }) {
-  if (workplace === 'market') return <section className={styles.lifeCard} aria-label="市集库存">
-    <strong>市集库存</strong>
-    {state.market.map(item => <small key={item.id}>{item.label} · {item.stock === 0 ? '缺货' : `${item.stock} / ${item.capacity}`}</small>)}
-  </section>;
   if (workplace === 'theatre') return state.theatre ? <section className={styles.lifeCard} aria-label="场务记录">
     <strong>上次场务记录</strong><p>{state.theatre.text}</p>
   </section> : null;

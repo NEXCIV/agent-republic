@@ -5,6 +5,17 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { modelChoices } from '../src/lib/shared-pilot-model';
 import { SharedPilotStore } from '../src/lib/shared-pilot-store';
+import { foodStock, migrateFoodStock, type WorkplaceState } from '../src/lib/shared-pilot-workplaces';
+
+it('converts the remaining food in a legacy shelf without refilling on subsequent loads', () => {
+  const saved: WorkplaceState = { stock: { bread: 100_000, fruit: 100_000, postcards: 100_000 } };
+  expect(migrateFoodStock(saved, 320_000)).toBe(true);
+  expect(foodStock(saved, 'bread')).toBe(3);
+  expect(foodStock(saved, 'fruit')).toBe(3);
+  expect(saved.stock).toEqual({ postcards: 100_000 });
+  expect(migrateFoodStock(saved, 1_000_000)).toBe(false);
+  expect(foodStock(saved, 'fruit')).toBe(3);
+});
 
 it('validates jobs, reaches the workplace, settles experience once, and can take leave or change jobs', () => {
   const directory = mkdtempSync(join(tmpdir(), 'nexciv-job-'));
@@ -105,7 +116,7 @@ it('changes shared stock from an on-site market shift and keeps the change acros
     store = new SharedPilotStore(file, () => now);
     expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')).toEqual(stock);
     now += 120_000;
-    expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')?.stock).toBeLessThan(stock.stock);
+    expect(store.observe(peer).life.workplaces.market.find(({ id }) => id === 'fruit')).toEqual(stock);
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

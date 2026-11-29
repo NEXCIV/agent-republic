@@ -238,6 +238,143 @@ sqliteTest('supports two unattended routines, distinct jobs, and a private tip t
   } finally { t.close(); }
 });
 
+sqliteTest('only a resident at the market can take a serving, and retrying spends stock once', async () => {
+  const t = city();
+  try {
+    const shopper = await t.claim('竹青', 'citizen');
+    const clerk = await t.claim('星岚', 'builder');
+    const send = (cookie: string, action: object) => t.change({ requestId: randomUUID(), ...action }, cookie);
+    const view = () => t.get(shopper.cookie);
+    const stock = async () => (await view()).life.workplaces.market.find((item: { id: string }) => item.id === 'fruit');
+    expect((await send(shopper.cookie, { action: 'startHobby', hobby: 'run', withNpc: false })).ok).toBe(true);
+    t.advanceTo((await view()).ownLife.hobby.activity.endsAt);
+    expect((await send(shopper.cookie, { action: 'goToMarket', item: 'fruit' })).ok).toBe(true);
+    const visit = (await view()).ownLife.market.visit;
+    const take = { action: 'marketSupply', choice: 'take', visitId: visit.id, revision: visit.revision, requestId: randomUUID() };
+    expect((await send(shopper.cookie, take)).ok).toBe(false);
+    expect((await send(clerk.cookie, take)).ok).toBe(false);
+    t.advanceTo(visit.arrivesAt);
+    expect((await stock()).waiting).toBe(1);
+    expect((await send(shopper.cookie, take)).ok).toBe(false);
+    expect((await send(clerk.cookie, { action: 'applyJob', jobId: 'market' })).ok).toBe(true);
+    expect((await send(clerk.cookie, { action: 'startShift' })).ok).toBe(true);
+    t.advanceTo((await view()).life.careers['02'].shift.arrivesAt);
+    expect((await send(clerk.cookie, { action: 'workShift', task: { kind: 'market', item: 'fruit' } })).ok).toBe(true);
+    expect((await stock()).stock).toBe(5);
+    expect((await send(shopper.cookie, take)).ok).toBe(true);
+    expect((await send(shopper.cookie, take)).ok).toBe(true);
+    expect((await stock()).stock).toBe(4);
+    t.restart();
+    t.advanceTo(visit.arrivesAt + 300_000);
+    expect((await stock()).stock).toBe(4);
+    expect((await view()).ownLife.routine.energy).toBe(100);
+    expect((await view()).ownLife.market.visit).toMatchObject({ result: 'supplied', item: 'fruit' });
+    expect((await t.get(clerk.cookie)).ownLife.market.visit).toBeUndefined();
+  } finally { t.close(); }
+});
+
+sqliteTest('can switch away from an empty shelf and releases the resident when a later visit expires', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('陶果', 'citizen');
+    const send = (action: object) => t.change({ requestId: randomUUID(), ...action }, a.cookie);
+    const own = async () => (await t.get(a.cookie)).ownLife;
+    expect((await send({ action: 'startHobby', hobby: 'run', withNpc: false })).ok).toBe(true);
+    t.advanceTo((await own()).hobby.activity.endsAt + 17_000);
+    expect((await send({ action: 'goToMarket', item: 'fruit' })).ok).toBe(true);
+    const visit = (await own()).market.visit;
+    t.advanceTo(visit.arrivesAt);
+    const ticket = { action: 'marketSupply', visitId: visit.id, revision: visit.revision };
+    expect((await send({ ...ticket, choice: 'switch' })).ok).toBe(true);
+    expect((await send({ ...ticket, choice: 'take' })).ok).toBe(false);
+    expect((await send({ ...ticket, choice: 'take', revision: visit.revision + 1 })).ok).toBe(true);
+    expect((await own()).market.visit).toMatchObject({ item: 'bread', result: 'supplied' });
+    t.advanceTo(visit.arrivesAt + 90_001);
+    expect((await send({ action: 'startHobby', hobby: 'run', withNpc: false })).ok).toBe(true);
+    t.advanceTo((await own()).hobby.activity.endsAt);
+    expect((await send({ action: 'goToMarket', item: 'fruit' })).ok).toBe(true);
+    const later = (await own()).market.visit;
+    t.advanceTo(later.deadline);
+    expect((await own()).market.visit.result).toBe('expired');
+    expect((await own()).freeToTravel).toBe(true);
+    expect((await own()).routine.energy).toBe(78);
+  } finally { t.close(); }
+});
+
+for (const reversed of [false, true]) sqliteTest('replays resident demand with a clerk on duty or on leave, roles reversed: ' + reversed, async () => {
+  const t = city();
+  try {
+    const first = await t.claim(reversed ? '林晓' : '春岚', 'researcher', reversed ? undefined : 'run');
+    const second = await t.claim(reversed ? '小序' : '原野', 'builder', reversed ? 'run' : undefined);
+    const [shopper, clerk] = reversed ? [second, first] : [first, second];
+    const send = async (player: typeof first, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, player.cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (player: typeof first) => (await t.get(player.cookie)).ownLife;
+    async function run(player: typeof first) {
+      await send(player, { action: 'startHobby', hobby: 'run', withNpc: false, route: 'plaza' });
+      t.advanceTo((await own(player)).hobby.activity.endsAt + 17_000);
+    }
+    // Both available portions of bread are actually used. Fruit is already empty.
+    for (const player of [shopper, clerk]) {
+      await run(player);
+      await send(player, { action: 'goToMarket', item: 'bread' });
+      const trip = (await own(player)).market.visit;
+      t.advanceTo(trip.arrivesAt);
+      await send(player, { action: 'marketSupply', choice: 'take', visitId: trip.id, revision: trip.revision });
+    }
+    for (let index = 0; index < 3; index++) await run(shopper);
+    await send(clerk, { action: 'applyJob', jobId: 'market' });
+    const saved = await t.get(shopper.cookie);
+    expect(saved.ownLife.routine.energy).toBe(34);
+    expect(saved.life.workplaces.market.filter((item: { id: string }) => item.id !== 'postcards')
+      .every((item: { stock: number }) => item.stock === 0)).toBe(true);
+    t.restart();
+    const baseline = readFileSync(t.file);
+    for (const onDuty of [true, false]) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(saved.serverTime);
+      await send(shopper, { action: 'setRoutine', enabled: true });
+      t.tick();
+      const trip = (await own(shopper)).market.visit;
+      expect(trip).toMatchObject({ item: 'fruit' });
+      t.advanceTo(trip.arrivesAt);
+      await send(clerk, { action: onDuty ? 'startShift' : 'takeJobLeave' });
+      if (onDuty) {
+        const shift = (await t.get(clerk.cookie)).life.careers[clerk.profile.residentId].shift;
+        t.advanceTo(shift.arrivesAt);
+        const guess = (await own(shopper)).market.recommended;
+        expect(guess.command.choice).toBe('wait');
+        const options = (await own(clerk)).careerActions;
+        expect(options[0]).toMatchObject({ command: { action: 'workShift', task: { kind: 'market', item: 'fruit' } } });
+        expect(options[0].label).toContain('1 位居民等候');
+        t.tick();
+        await send(clerk, { action: 'setRoutine', enabled: true });
+      }
+      t.tick();
+      t.tick();
+      t.restart();
+      const after = await own(shopper);
+      expect(after.market.visit.result).toBe(onDuty ? 'supplied' : 'left');
+      expect(after.routine.energy).toBe(onDuty ? 68 : 34);
+      if (onDuty) {
+        expect(after.routine.entries).toEqual(expect.arrayContaining([
+          expect.objectContaining({ text: '在市集等补货 · 时令水果' }),
+          expect.objectContaining({ text: '领取并吃了时令水果', energyChange: 34 }),
+        ]));
+        const worker = await own(clerk);
+        expect(worker.routine.entries).toContainEqual(expect.objectContaining({ text: '补满了市集的时令水果' }));
+      } else {
+        expect(after.routine.restUntil).toBeGreaterThan(trip.arrivesAt);
+        t.advanceTo(after.routine.restUntil);
+        expect((await own(shopper)).routine.energy).toBe(82);
+      }
+    }
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

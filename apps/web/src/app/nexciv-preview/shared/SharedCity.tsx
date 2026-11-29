@@ -25,7 +25,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, MarketPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
@@ -297,6 +297,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small></div></div>
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
+              : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.resting.includes(id) ? '正在休息'
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
               : rest?.stage === 'travelling' ? '前往咖啡街长椅'
@@ -317,7 +318,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 setPanel(panel === 'hobbies' ? null : 'hobbies');
                 setSelection(null);
                 world.current?.select(null);
-              }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button></div>
+              }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button>
+              <button type="button" onClick={() => inspect({ kind: 'building', id: 'market' })}>市集补给</button></div>
               {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
                 <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
               {lifeProps && profile && <RoutinePanel {...lifeProps} residentKey={[id,profile.name,profile.avatar].join(':')}
@@ -362,7 +364,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
         {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
-        {snapshot && (atWorkplace === 'market' || atWorkplace === 'pier' || atWorkplace === 'theatre') &&
+        {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
+          connected={status === 'live'} state={snapshot.life.workplaces} />}
+        {snapshot && (atWorkplace === 'pier' || atWorkplace === 'theatre') &&
           <WorkplaceStatus workplace={atWorkplace} state={snapshot.life.workplaces} />}
         {lifeProps && ownCareer && (atWorkplace || (ownResident && selectedResident === ownResident)) && <CareerPanel
           key={atWorkplace ?? 'own-career'} {...lifeProps} career={ownCareer} workplace={atWorkplace}

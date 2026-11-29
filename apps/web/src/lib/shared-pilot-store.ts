@@ -27,6 +27,7 @@ import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema,
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
   lifeProjection, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type LifeState } from './shared-pilot-life';
+import { marketDemand, marketOccupied } from './shared-pilot-market';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, updateHobby, type Hobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
@@ -868,6 +869,7 @@ export class SharedPilotStore {
 
   private requireMovementSlot(actor: SharedPilotResidentId, at: number) {
     const { life } = this.readSocial();
+    if (marketOccupied(life?.marketVisits?.[actor], at)) throw new SharedPilotError('BUSY', '请先在市集领取补给或离开市集。');
     if ((life?.routines?.[actor]?.restUntil ?? 0) > at) throw new SharedPilotError('BUSY', '居民正在休息。');
     if (hobbyOccupied(life?.hobbies, actor, at)) throw new SharedPilotError('BUSY', '居民正在参加兴趣活动。');
     if (activeShift(life, actor, at)) throw new SharedPilotError('BUSY', '居民正在上班，请先结束当前班次。');
@@ -1356,6 +1358,7 @@ export class SharedPilotStore {
       const last = this.lastMove(actor);
       if ((booked && isLegacyResident(actor)) || last?.completed_at === null || activeShift(social.life, actor, at) || activeOuting(social.life, actor, at)
         || hobbyOccupied(social.life?.hobbies, actor, at) || (social.life?.routines?.[actor]?.restUntil ?? 0) > at
+        || marketOccupied(social.life?.marketVisits?.[actor], at)
         || this.coffee.active(actor, at) || this.coffee.sipping(actor, at) || this.fishing.active(at, actor)
         || this.claimedWorksGoal(actor) || inspections.some(visit => visit.residentId === actor)) return false;
       if (!last) return true;
@@ -1370,7 +1373,13 @@ export class SharedPilotStore {
     const meetingGroup = Array.from({ length: CAFE_MEETING_GROUPS }, (_, i) => i).find(i => !occupiedGroups.has(i));
     const positions = new Map(residents.map(row => [row.residentId, row.position]));
     const walking = new Set(residents.filter(row => row.moving).map(row => row.residentId));
+    const marketPoint = CITY_MAP.places.find(place => place.id === 'market')?.position;
     return {
+      marketDistance: (who: SharedPilotResidentId) => marketPoint ? localDistance(positions.get(who)!, marketPoint) : Infinity,
+      completedTrip: (who: SharedPilotResidentId, tripId: string) => {
+        const movement = this.lastMove(who);
+        return movement?.request_id === tripId && movement.completed_at !== null && movement.completed_at <= at;
+      },
       free: Object.fromEntries(residents.map(row => [row.residentId, free(row.residentId)])),
       peers: residents.map(row => row.residentId), meetingGroup,
       distanceTo: (who: SharedPilotResidentId, target: CityPoint) => localDistance(positions.get(who)!, target),
@@ -1404,6 +1413,8 @@ export class SharedPilotStore {
     switch (shift.jobId) {
       case 'cafe':
         return { orders: (views?.cafe ?? this.coffee.view(at)).orders.filter(order => coffeeTaskAvailable(order, at, actor)) };
+      case 'market':
+        return { marketDemand: marketDemand(life.marketVisits, life.workplaces, at) };
       case 'pier':
         return { fishing: views?.fishing ?? this.fishing.view(at) };
       case 'theatre':
@@ -1445,6 +1456,11 @@ export class SharedPilotStore {
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
         const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
+          marketTrip: () => {
+            const tripId = randomUUID();
+            const arrivesAt = this.beginMove(actor, tripId, 'cafe', at, { place: 'market' }, '前往街角市集领补给');
+            return { tripId, arrivesAt };
+          },
           goToHobby: destination => {
             this.beginHobbyMove(destination, at);
             return this.lastMove(actor)!.request_id;

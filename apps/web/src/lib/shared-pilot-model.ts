@@ -18,6 +18,7 @@ import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles'
 import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
+import { MARKET_ITEMS } from './shared-pilot-workplaces';
 import { CITY_SOCIAL, type LifeAction } from './shared-pilot-life';
 import { workTaskId } from './shared-pilot-workplaces';
 import { peerTalkSchema } from './shared-pilot-dialogue';
@@ -368,7 +369,20 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
 }
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
+  const market = observation.lifeSelf.market;
+  const available = market?.stage === 'atMarket' ? market.choices.map(option => ({
+    id: 'market:' + option.command.choice, label: option.label + (option.reason ? ' · ' + option.reason : ''),
+    command: { ...option.command, requestId: randomUUID() },
+  })) : undefined;
+  if (available) return [{ id: 'wait', label: '等下一次检查库存' }, ...available];
+  if (market?.stage === 'travelling') return [{ id: 'wait', label: '继续前往市集' }];
   const choices = availableModelChoices(observation, canAskCafe);
+  if (market?.canVisit && (observation.lifeSelf.routine?.energy ?? 100) <= 60) {
+    for (const item of ['bread', 'fruit'] as const) {
+      choices.push({ id: 'market:go:' + item, label: '去市集领' + MARKET_ITEMS[item].label,
+        command: { action: 'goToMarket', requestId: randomUUID(), item } });
+    }
+  }
   if (observation.lifeSelf.freeToTravel && (observation.lifeSelf.routine?.energy ?? 100) < 100) {
     choices.push({ id: 'routine:rest', label: '休息一会儿，恢复精力', command: { action: 'restHere', requestId: randomUUID() } });
   }
@@ -454,6 +468,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       relationships: observation.lifeSelf.relationships, recent: observation.life.events.slice(-5).map(event => event.text),
       workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       conversations: observation.lifeSelf.conversations.slice(-12), plans: observation.lifeSelf.plans.slice(-8),
+      market: observation.lifeSelf.market,
       routine: observation.lifeSelf.routine && { energy: observation.lifeSelf.routine.energy,
         recent: observation.lifeSelf.routine.entries.slice(-5), next: observation.lifeSelf.routine.next?.label },
       hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
@@ -482,6 +497,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
       'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
+      'At the market, fill only real requests and read the shared stock and waiting counts. After arriving, take an available serving, wait, switch or leave. A serving restores energy.',
       'Consider your current energy before choosing a shift or an outing. A completed shift or run spends energy. Use the rest choice when you want to recover.',
       'For a hobby, consider unfinished personal goals, the other resident, your shifts and past experiences. Make your own choice whether to invite, accept, counteroffer or decline. After agreement you must choose to attend. An invitation alone is not a shared accomplishment.',
       'When fishing, decide from current ripples, how recent they are, and what you have already caught. The pier patrol report, when fresh, is another observed clue. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
