@@ -26,8 +26,10 @@ const nextConfig = {
       },
     ];
   },
-  // The explicit shared-city local pilot can run beside the existing preview.
-  ...(process.env.NEXCIV_SHARED_PILOT_DB && process.env.NODE_ENV !== 'production' ? { distDir: 'cache/shared-next' } : {}),
+  // Keep the local shared-city pilot isolated and its corner controls clear of the dev badge.
+  ...(process.env.NEXCIV_SHARED_PILOT_DB && process.env.NODE_ENV !== 'production'
+    ? { distDir: 'cache/shared-next', devIndicators: false }
+    : {}),
   webpack: (config) => {
     config.resolve.alias = {
       ...config.resolve.alias,

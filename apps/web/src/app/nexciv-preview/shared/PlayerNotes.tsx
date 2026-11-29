@@ -45,8 +45,7 @@ export function PlayerNotes({ notes, connected, routineRules = false }: { notes:
     }
   }
 
-  return <details className={styles.playerNotes}>
-    <summary>给我的 Agent 递纸条{pending && <span> · 待处理</span>}</summary>
+  return <div className={styles.playerNotes}>
     <div className={styles.cafeVendor}>
       <form className={styles.cafeQuestion} onSubmit={send}>
         <label htmlFor={input}>仅你和你的 Agent 可见</label>
@@ -62,5 +61,5 @@ export function PlayerNotes({ notes, connected, routineRules = false }: { notes:
       </div>}
       {error && <p role="alert" className={styles.alert}>{error}</p>}
     </div>
-  </details>;
+  </div>;
 }

@@ -79,7 +79,6 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
   }
 
   return <section className={`${styles.cafeVendor} ${styles.lifePanel} ${styles.hobbyPanel}`} aria-label="兴趣与活动">
-    <h3>兴趣与活动</h3>
     <div className={styles.hobbyPreferences} role="group" aria-label="选择兴趣">
       {interestChoices.map(kind => <button key={kind} type="button" aria-pressed={preference === kind}
         disabled={locked || preference === kind} onClick={() => void submit({ action: 'setHobby', hobby: kind, auto: preference ? hobby.auto : true })}>

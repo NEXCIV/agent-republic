@@ -35,6 +35,7 @@ function residentActivity(report?: AgentReport) {
 }
 
 type Props = {
+  className?: string;
   selection: WalkSelection | null;
   open: boolean;
   sceneState: 'loading' | 'ready' | 'fallback';
@@ -56,7 +57,7 @@ type Props = {
   onFocus: (selection: WalkSelection) => void;
 };
 
-export function CityExplorer({ selection, open, sceneState, focusActive, followResident, residentReport, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
+export function CityExplorer({ className, selection, open, sceneState, focusActive, followResident, residentReport, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
   if (!open) return null;
 
   const landmark = selection?.kind === 'building' ? LANDMARKS[selection.id] : undefined;
@@ -75,7 +76,7 @@ export function CityExplorer({ selection, open, sceneState, focusActive, followR
     : marketGuest ? workerStatus ?? '在街角市集活动' : residentActivity(residentReport);
   const showFocus = selection?.kind !== 'resident' || followResident === undefined || selection.id === followResident;
 
-  return <aside id="city-explorer" className={styles.explorer} aria-labelledby="city-explorer-title">
+  return <aside id="city-explorer" className={className ? `${styles.explorer} ${className}` : styles.explorer} aria-labelledby="city-explorer-title">
     <header className={styles.explorerHeader}>
       {selection && <button className={styles.explorerBack} type="button" onClick={onOpen}>‹ 地点与居民</button>}
       <button className={styles.explorerClose} type="button" onClick={onClose} aria-label="关闭地点与居民面板">×</button>

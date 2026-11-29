@@ -14,6 +14,7 @@ import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { encounterLabel } from '../../../lib/shared-pilot-neighbors';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
+import { CityGlyph } from '../CityGlyph';
 import styles from './shared.module.css';
 
 export type OwnLifeView = ReturnType<typeof ownLife>;
@@ -105,11 +106,40 @@ function useReturnWindow(residentKey: string, at: number) {
   return { window, markRead };
 }
 
+export function ResidentVitals({ own }: { own: OwnLifeView }) {
+  const { energy, hunger, mood } = own.routine;
+  return <div className={styles.vitals} role="group" aria-label="居民状态">
+    <div data-vital="energy"><span>精力</span><strong>{energy}<span> / 100</span></strong>
+      <meter aria-label="精力" min={0} max={100} low={REST_THRESHOLD} value={energy} /></div>
+    <div data-vital="hunger"><span>饥饿</span><strong>{hunger}<span> / 100</span></strong>
+      <meter aria-label="饥饿" min={0} max={100} high={HUNGER_THRESHOLD - 1} optimum={0} value={hunger} /></div>
+    <div data-vital="mood" title={mood?.reason}><span>心情</span><strong>{mood ? mood.kind === 'pleased' ? '愉快' : '失落' : '平静'}</strong></div>
+  </div>;
+}
+
+export function ResidentActions({ own, at, connected, hasJob, onCareer }: LifeProps & { hasJob: boolean; onCareer: (trigger: HTMLButtonElement) => void }) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const shift = own.careerActions.find(({ command }) => command.action === 'startShift');
+  const canStartShift = shift && !shift.reason;
+
+  return <>
+    <div className={styles.residentActions}>
+      <button type="button" className={styles.featureAction} disabled={Boolean(canStartShift && locked)} onClick={event => {
+        if (canStartShift) void submit(shift.command, '已开始上班行程。');
+        else onCareer(event.currentTarget);
+      }}><CityGlyph name="career" />{canStartShift ? shift.label : hasJob ? '查看工作' : '查看招聘'}</button>
+      <button type="button" disabled={locked || !own.freeToTravel || own.routine.energy >= 100}
+        onClick={() => void submit({ action: 'restHere' }, '开始休息。')}><CityGlyph name="coffee" />休息一会儿</button>
+    </div>
+    {feedback}
+  </>;
+}
+
 export function RoutinePanel({ own, at, connected, residentKey, usesRules, names }: LifeProps & {
   residentKey: string; usesRules: boolean; names: Record<string, string>;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
-  const { energy, hunger, mood, enabled, restUntil, benchUntil, entries, next } = own.routine;
+  const { mood, enabled, restUntil, benchUntil, entries, next } = own.routine;
   const away = useReturnWindow('nexciv:routine:' + residentKey, at);
   const recent = [...entries].sort((a,b) => b.at - a.at || b.id - a.id);
   const duringAbsence = away.window ? recent.filter(entry => entry.at > away.window!.from && entry.at <= away.window!.through) : [];
@@ -117,17 +147,11 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules, names
   const bench = (benchUntil ?? 0) > at;
 
   return <section className={styles.routinePanel} aria-label="居民日程">
-    <div className={styles.routineStatus}><label>精力 <meter aria-label="精力" min={0} max={100} low={REST_THRESHOLD} value={energy} /></label><strong>{energy} / 100</strong></div>
-    <div className={styles.routineStatus}><label>饥饿 <meter aria-label="饥饿" min={0} max={100} high={HUNGER_THRESHOLD - 1} optimum={0} value={hunger} /></label><strong>{hunger} / 100</strong></div>
-    <p className={styles.lifeMeta}>心情 <strong>{mood ? mood.kind === 'pleased' ? '愉快' : '失落' : '平静'}</strong>
-      {mood && <small className={styles.routineReason}>{mood.reason}</small>}</p>
-    <p className={styles.lifeMeta}>生活券 <strong>{own.budget.balance} 张</strong></p>
     <div className={styles.cameraActions}>
       <button type="button" aria-pressed={enabled} disabled={locked} onClick={() => void submit({ action: 'setRoutine', enabled: !enabled },
         enabled ? '自主日程已关闭。' : '自主日程已开启。')}>自主日程</button>
-      <button type="button" disabled={locked || !own.freeToTravel || energy >= 100}
-        onClick={() => void submit({ action: 'restHere' }, '开始休息。')}>休息一会儿</button>
     </div>
+    {mood && <p className={styles.lifeMeta}>{mood.reason}</p>}
     <details>
       <summary>生活目标 · {LIFE_GOALS[own.goal.current]}</summary>
       <div className={styles.lifeCard}>
@@ -183,11 +207,7 @@ export function HousingPanel({ own, at, connected }: LifeProps) {
   const restOption = options.find(option => option.command.action === 'restAtHome');
   const remaining = lease ? Math.ceil((lease.paidThrough - at) / 1000) : 0;
 
-  return <section aria-labelledby="housing-title">
-    <div className={styles.panelHead}>
-      <h2 id="housing-title">我的住处</h2>
-      <small>生活券 {own.budget.balance} 张</small>
-    </div>
+  return <div className={styles.housingPanel}>
     {current ? <p>现住 {current.label} · 剩 {Math.floor(remaining / 60)} 分 {remaining % 60} 秒</p>
       : <p>选一处住址租住。上班路程按实际步行路线估算。</p>}
     {rest && <p role="status">{at < rest.arrivesAt ? '正在回家' : '在家休息'} · 精力将在休息结束后恢复</p>}
@@ -214,7 +234,7 @@ export function HousingPanel({ own, at, connected }: LifeProps) {
     </ul>
     {lease && <p>租期最后一分钟可续租。搬家会结束当前租约。</p>}
     {feedback}
-  </section>;
+  </div>;
 }
 
 function RoutineEntries({ entries }: { entries: OwnLifeView['routine']['entries'] }) {
@@ -244,8 +264,8 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={workplace ? `${CITY_JOBS[workplace].workplace}招聘` : '职业与招聘'}>
     <h3>{showCurrent ? '当前工作' : workplace ? '现场招聘' : '职业与招聘'}</h3>
     {feedback}
-    {showCurrent && career.jobId && <div className={styles.lifeCard}>
-      <strong>{CITY_JOBS[career.jobId].title}</strong>
+    {showCurrent && career.jobId && <div className={`${styles.lifeCard} ${styles.currentJob}`}>
+      <div className={styles.jobTitle}><CityGlyph name="career" /><strong>{CITY_JOBS[career.jobId].title}</strong></div>
       <small>{career.rank} · 已完成 {career.experience} 班 · {career.completedTasks} 项工作</small>
       <small>每班 {SHIFT_WAGE} 张生活券 · 完成当班工作另加 {WORK_BONUS} 张</small>
       {presentCommute !== undefined && <small>从住处步行单程约 {presentCommute} 秒</small>}

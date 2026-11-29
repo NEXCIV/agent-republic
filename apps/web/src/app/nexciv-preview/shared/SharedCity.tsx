@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteNavigation';
@@ -8,7 +9,7 @@ import { CITY_PREVIEW, JOIN_CITY, SHARED_CITY } from '@/lib/site-routes';
 import { SHARED_PILOT_MAX_TURNS } from '@agent-republic/domain';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import type { ModelRunView } from '../../../lib/shared-pilot-model';
-import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
+import { latestResidentActivity, SHARED_AVATARS, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { createWalk, type AgentReport, type DistrictStatus, type WalkController, type WalkSelection } from '../walk';
 import { CityExplorer } from '../CityExplorer';
@@ -25,7 +26,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, HousingPanel, MarketPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, HousingPanel, MarketPanel, ResidentActions, ResidentSocialPanel, ResidentVitals, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
@@ -33,10 +34,38 @@ import { HobbyPanel } from './HobbyPanel';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
+type CityPanel = 'directory' | 'activity' | 'hobbies' | 'housing' | 'career' | 'routine' | 'notes';
 type SharedCitySnapshot = SharedPilotView & { ownResidentId: ResidentId | null; ownModelRun: ModelRunView | null; ownNotes: PlayerNoteView[]; ownLife: OwnLifeView | null };
 const names: Record<ResidentId, string> = { '01': '城市居民', '02': '建设工人' };
 
 const endpoint = '/api/nexciv-preview/shared';
+const cityClock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', weekday: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const shortcuts = [
+  { panel: 'career', icon: 'career', label: '职业', ownerOnly: true },
+  { panel: 'routine', icon: 'calendar', label: '日程', ownerOnly: true },
+  { panel: 'directory', icon: 'places', label: '地点与居民', ownerOnly: false },
+  { panel: 'hobbies', icon: 'camera', label: '兴趣与活动', ownerOnly: true },
+  { panel: 'housing', icon: 'home', label: '我的住处', ownerOnly: true },
+  { panel: 'activity', icon: 'pulse', label: '动态', ownerOnly: false },
+] as const;
+
+function HudPanel({ id, title, open, onClose, children }: {
+  id: Exclude<CityPanel, 'directory'>; title: string; open: boolean; onClose: () => void; children: ReactNode;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const headingId = `shared-city-${id}-title`;
+  useEffect(() => { if (open) heading.current?.focus({ preventScroll: true }); }, [open]);
+
+  return <aside id={`shared-city-${id}`} className={styles.sidePanel} aria-labelledby={headingId} hidden={!open}>
+    <div className={styles.drawerHead}>
+      <h2 ref={heading} id={headingId} tabIndex={-1}>{title}</h2>
+      <button type="button" onClick={onClose} aria-label={`关闭${title}`}><CityGlyph name="close" /></button>
+    </div>
+    {children}
+  </aside>;
+}
 
 export function SharedCity({ children }: { children: ReactNode }) {
   const joining = usePathname() === JOIN_CITY;
@@ -50,11 +79,12 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const [message, setMessage] = useState('');
   const [view, setView] = useState<CameraView>('overview');
   const [entryProfile, setEntryProfile] = useState<SharedPilotProfile | null>(null);
-  const [panel, setPanel] = useState<'directory' | 'activity' | 'hobbies' | 'housing' | null>(null);
+  const [panel, setPanel] = useState<CityPanel | null>(null);
   const [selection, setSelection] = useState<WalkSelection | null>(null);
   const [focusedBuilding, setFocusedBuilding] = useState<string | null>(null);
   const explorerHeading = useRef<HTMLHeadingElement>(null);
   const explorerTrigger = useRef<HTMLButtonElement>(null);
+  const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const [staticMode, setStaticMode] = useState(false);
   const [scene, setScene] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [overview, setOverview] = useState<DistrictStatus>('idle');
@@ -99,18 +129,32 @@ export function SharedCity({ children }: { children: ReactNode }) {
     setPanel(null);
     setSelection(null);
     world.current?.select(null);
-    explorerTrigger.current?.focus({ preventScroll: true });
+    const trigger = panelTrigger.current ?? explorerTrigger.current;
+    window.requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+    panelTrigger.current = null;
   }, []);
 
+  function togglePanel(target: CityPanel, trigger?: HTMLButtonElement) {
+    if (panel === target) { closeExplorer(); return; }
+    panelTrigger.current = trigger ?? null;
+    if (target === 'directory') { inspect(null); return; }
+    setPanel(target);
+    setSelection(null);
+    world.current?.select(null);
+  }
+
   useEffect(() => {
-    if (panel !== 'directory') return;
-    explorerHeading.current?.focus({ preventScroll: true });
+    if (panel === 'directory') explorerHeading.current?.focus({ preventScroll: true });
+  }, [panel, selection]);
+
+  useEffect(() => {
+    if (!panel) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) closeExplorer();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [closeExplorer, panel, selection]);
+  }, [closeExplorer, panel]);
 
   function focusSelection(item: WalkSelection) {
     if (item.kind === 'resident' && item.id !== '03') followOwn(item.id);
@@ -236,24 +280,48 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const ownResident = snapshot?.ownResidentId ?? null;
   const lifeProps = snapshot?.ownLife ? { own: snapshot.ownLife, at: snapshot.serverTime, connected: status === 'live' } : undefined;
   const ownCareer = ownResident && snapshot?.life.careers[ownResident];
+  const ownProfile = ownResident && snapshot?.profiles.find(profile => profile.residentId === ownResident);
+  const ownEngine = ownResident && snapshot?.engines.find(engine => engine.residentId === ownResident);
   const building = selection?.kind === 'building' ? selection.id : undefined;
   const atWorkplace = selectedCafeVendor ? 'cafe' : selectedWorksManager || building === 'works' ? 'works'
     : selectedAngler ? 'pier' : building === 'forum' ? 'theatre' : building === 'market' ? 'market' : undefined;
   const ownBrief = snapshot?.works.briefs.find(brief => brief.residentId === ownResident);
   const canFollowOwn = ownResident && live3d && reports[ownResident] && reports[ownResident]?.status !== 'unavailable';
   return <div className={base.page}>
-    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} aria-label="共享城市观察">
+    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} aria-label="共享城市观察">
       {/* The existing original city render provides the loading and 2D fallback. */}
       <img className={base.poster} src="/nexciv-walk/city-dusk.webp" alt="湖畔城区俯视图" />
       <div ref={viewport} className={base.viewport} data-live={showCity} data-overview={overview} data-camera-mode={view} aria-hidden={!showCity} inert={!showCity} />
       <SiteHeader className={`${base.hudHeader} ${styles.header}`} back={joining ? SHARED_CITY : undefined} controls={<>
-        <span className={styles.connection} data-live={joining || loadingCity ? showCity : status === 'live'} role="status"><i />{joining || loadingCity ? previewStatus : status === 'live' ? '同步中' : status === 'connecting' ? '正在连接' : '连接中断'} · DEMO</span>
+        {!joining && lifeProps && <span className={styles.wallet} aria-label={lifeProps.own.budget.balance + ' 张生活券'}><CityGlyph name="ticket" />{lifeProps.own.budget.balance} 生活券</span>}
+        <span className={styles.connection} data-live={joining || loadingCity ? showCity : status === 'live'} role="status"><i />{joining || loadingCity ? previewStatus : status === 'live' ? '已同步' : status === 'connecting' ? '正在连接' : '连接中断'} · DEMO</span>
         <button type="button" onClick={() => { if (!staticMode && scene !== 'fallback') setStaticMode(true); else { setScene('loading'); setOverview('idle'); setStaticMode(false); setRenderAttempt((attempt) => attempt + 1); } }}>{staticMode || scene === 'fallback' ? '开启 3D' : '2D'}</button>
       </>} />
       <EntryCameraContext.Provider value={setEntryProfile}>{children}</EntryCameraContext.Provider>
       {!joining && <>
-      <aside className={styles.residents} aria-label="同城居民">
-        <div className={styles.panelHead}><h1>{ownResident ? '我的居民' : '同城居民'}</h1><span>已创建 {snapshot?.profiles.length ?? 0} 位</span></div>
+      <div className={styles.residentHud}>
+        <nav className={styles.residentTools} aria-label="观察与沟通">
+          <button type="button" disabled={!live3d} onClick={focusOverview} aria-pressed={view === 'overview' && focusedBuilding === null}>
+            <CityGlyph name="places" /><span>全城俯视</span>
+          </button>
+          {ownResident && <button type="button" disabled={!canFollowOwn} aria-pressed={view === 'self'} onClick={() => followOwn(ownResident)}>
+            <CityGlyph name="target" /><span>跟随我的 Agent</span>
+          </button>}
+          {ownResident && <button type="button" aria-controls="city-explorer" aria-expanded={panel === 'directory' && building === 'market'}
+            onClick={event => {
+              if (panel === 'directory' && building === 'market') { closeExplorer(); return; }
+              panelTrigger.current = event.currentTarget;
+              inspect({ kind: 'building', id: 'market' });
+            }}><CityGlyph name="market" /><span>市集补给</span></button>}
+          {ownResident && <button type="button" aria-controls="shared-city-notes" aria-expanded={panel === 'notes'}
+            onClick={event => togglePanel('notes', event.currentTarget)}>
+            <CityGlyph name="note" /><span>递纸条</span>
+            {snapshot?.ownNotes.at(-1)?.status === 'pending' && <i aria-label="待处理" />}
+          </button>}
+        </nav>
+        <aside className={styles.residents} aria-label={ownResident ? '我的居民' : '同城居民'} data-own={Boolean(ownResident)}>
+        {!ownResident && <div className={styles.panelHead}><h1>同城居民</h1>{snapshot && <span>{snapshot.profiles.length} 位已入住</span>}</div>}
+        {!residents.length && !ownResident && <p className={styles.explain}>{snapshot ? '暂无居民可以观察。' : '等待城市状态…'}</p>}
         {(ownResident ? [ownResident] : residents).map((id) => {
           const order = snapshot && latestResidentActivity(snapshot.cafe.orders, id);
           const visit = snapshot && latestResidentActivity(snapshot.works.visits, id);
@@ -275,6 +343,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const engine = snapshot?.engines.find(({ residentId }) => residentId === id);
           const modelRun = id === ownResident ? snapshot?.ownModelRun : undefined;
           const profile = snapshot?.profiles.find(({ residentId }) => residentId === id);
+          const portrait = SHARED_AVATARS[profile?.avatar ?? (id === '02' ? 'builder' : 'citizen')].portrait;
           const explorationLine = exploration.filter(line => line.residentId === id
             && (snapshot?.serverTime ?? 0) - line.happenedAt < EXPLORATION_LINE_MS).at(-1);
           const resident = snapshot?.residents.find(({ residentId }) => residentId === id);
@@ -293,10 +362,11 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const inspection = task?.status === 'surveying' ? task.inspections[id] : undefined;
           const waitingSurvey = task?.status === 'accepted' && survey?.arrived.includes(id);
           return <article key={id} className={styles.resident} data-resident={id}>
-            <div className={styles.residentIdentity}><span className={styles.number}>{id}</span><div><b>{profile?.name ?? names[id]}{id === ownResident && <span className={styles.ownResident}>我的居民</span>}</b><small>{engine?.driver === 'MODEL'
+            <div className={styles.residentIdentity}><span className={styles.portrait}><Image src={portrait} alt="" width={80} height={80} /></span>
+              <div className={styles.identityText}><b><span className={styles.residentNumber}>{id}</span>{profile?.name ?? names[id]}</b><small>{engine?.driver === 'MODEL'
               ? ({ starting: '模型 Agent 正在启动', running: '模型 Agent 自主运行中', paused: '模型 Agent 已暂停', finished: '模型 Agent 本轮结束', error: '模型 Agent 运行失败' })[engine.status]
               : engine?.driver === 'EXTERNAL' ? (engine.connected ? '外接 Agent 最近活跃' : '等待 Agent 接入')
-                : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small></div></div>
+                : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small>
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
               : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
@@ -307,56 +377,39 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
               : rest?.stage === 'travelling' ? '前往咖啡街长椅'
               : fishing && fishing.stage !== 'completed' ? FISHING_STATUS[fishing.stage]
-              : visit && visit.stage !== 'completed' ? WORKS_STATUS[visit.stage] : order && order.stage !== 'completed' ? COFFEE_STATUS[order.stage] : resident ? inspection ? inspection.finding ? '已提交调研记录' : '现场观察中' : waitingSurvey ? '已抵达调研点' : speaking ? (lastLine?.residentId === id ? '正在发言' : '面对面交流') : waiting ? '已到会面站位' : moving && destination ? `前往 ${movement.locationLabel ?? CITY_PLACES[destination]}` : `停留于 ${movement?.locationLabel ?? CITY_PLACES[resident.place]}` : '等待城市状态')}</strong>
+              : visit && visit.stage !== 'completed' ? WORKS_STATUS[visit.stage] : order && order.stage !== 'completed' ? COFFEE_STATUS[order.stage] : resident ? inspection ? inspection.finding ? '已提交调研记录' : '现场观察中' : waitingSurvey ? '已抵达调研点' : speaking ? (lastLine?.residentId === id ? '正在发言' : '面对面交流') : waiting ? '已到会面站位' : moving && destination ? `前往 ${movement.locationLabel ?? CITY_PLACES[destination]}` : `停留于 ${movement?.locationLabel ?? CITY_PLACES[resident.place]}` : '等待城市状态')}</strong></div></div>
             {modelRun?.activity && <p className={styles.modelActivity}>{modelRun.activity}</p>}
             {explorationLine && <p className={styles.explorationLine} role="status">「{explorationLine.text}」</p>}
             {modelRun?.lastAction && <p className={styles.modelActivity}>最近决策 · {modelRun.lastAction}</p>}
             {modelRun?.error && <p className={styles.alert} role="status">{modelRun.error} <Link href={JOIN_CITY}>角色与接入</Link></p>}
             {inspection ? <div className={styles.progress}><progress aria-label={`${id} 号现场观察进度`} max={8} value={inspection.finding ? 8 : Math.min(8, Math.max(0, ((snapshot?.serverTime ?? 0) - (inspection.startedAt ?? snapshot?.serverTime ?? 0)) / 1000))} /><span>{inspection.finding ? '已记录' : '观察'}</span></div>
-              : progressWindow && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
-            {resident && <small className={styles.position}>X {resident.position[0].toFixed(1)} · Z {resident.position[2].toFixed(1)}</small>}
+              : progressWindow && (moving || hobby?.stage === 'active') && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
-            {id === ownResident && <>
-              <div className={styles.cameraActions + ' ' + styles.lifeShortcuts}><button type="button" onClick={() => inspect({ kind: 'resident', id })}>
-                {career?.jobId ? CITY_JOBS[career.jobId].title : '查看招聘'}
-              </button><button type="button" aria-controls="shared-city-hobbies" aria-expanded={panel === 'hobbies'} onClick={() => {
-                setPanel(panel === 'hobbies' ? null : 'hobbies');
-                setSelection(null);
-                world.current?.select(null);
-              }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button>
-              <button type="button" onClick={() => inspect({ kind: 'building', id: 'market' })}>市集补给</button>
-              {lifeProps && <button type="button" aria-controls="shared-city-housing" aria-expanded={panel === 'housing'} onClick={() => {
-                setPanel(panel === 'housing' ? null : 'housing');
-                setSelection(null);
-                world.current?.select(null);
-              }}>我的住处</button>}</div>
-              {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
-                <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
-              {lifeProps && profile && <RoutinePanel {...lifeProps} names={residentNames} residentKey={[id,profile.name,profile.avatar].join(':')}
-                usesRules={engine?.driver === 'RULES'} />}
-              <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'}
-                routineRules={engine?.driver === 'RULES' && lifeProps?.own.routine.enabled} />
+            {id === ownResident && lifeProps && <>
+              <ResidentVitals own={lifeProps.own} />
+              <ResidentActions {...lifeProps} hasJob={Boolean(career?.jobId)} onCareer={trigger => togglePanel('career', trigger)} />
             </>}
           </article>;
         })}
-        <div className={styles.cameraActions}>
-          <button type="button" disabled={!live3d} onClick={focusOverview}>全城俯视</button>
-          {ownResident && <button type="button" disabled={!live3d || !reports[ownResident] || reports[ownResident]?.status === 'unavailable'}
-            aria-pressed={view === 'self'} onClick={() => followOwn(ownResident)}>跟随我的 Agent</button>}
-        </div>
-        {showCity && <p id="shared-camera-controls" className={styles.cameraHelp}>点街区定位，滚轮缩放，左键拖动旋转，右键拖动平移。键盘可用方向键和 + / −。</p>}
         {message && <p role="alert" className={styles.alert}>{message} <Link href={CITY_PREVIEW}>打开独立城市试玩</Link></p>}
-        {!live3d && <p className={styles.explain}>{staticMode || scene === 'fallback' ? '2D 状态观察 · 地图为静态背景' : '正在载入实时城市模型...'}</p>}
-      </aside>
-      <nav className={base.dock} aria-label="城市快捷操作">
-        <button ref={explorerTrigger} type="button" aria-expanded={panel === 'directory'} aria-controls="city-explorer" onClick={panel === 'directory' ? closeExplorer : () => inspect(null)}><CityGlyph name="places" /><span>地点与居民</span></button>
-        <button type="button" aria-controls="shared-city-activity" aria-expanded={panel === 'activity'} onClick={() => {
-          setPanel(panel === 'activity' ? null : 'activity');
-          setSelection(null);
-          world.current?.select(null);
-        }}><CityGlyph name="pulse" /><span>动态</span></button>
+        {!live3d && <p className={styles.explain}>{staticMode || scene === 'fallback' ? '2D 状态观察' : '正在载入实时城市模型…'}</p>}
+        </aside>
+      </div>
+      {showCity && <p id="shared-camera-controls" className={base.srOnly}>点街区定位，滚轮缩放，左键拖动旋转，右键拖动平移。键盘可用方向键和 + / −。</p>}
+      <div className={styles.worldClock} role="group" aria-label="城市时间">
+        <CityGlyph name="clock" />
+        {snapshot ? <time dateTime={new Date(snapshot.serverTime).toISOString()} title="城市时间 · UTC+8">{cityClock.format(snapshot.serverTime)}</time> : <span>时间同步中</span>}
+      </div>
+      <nav className={styles.shortcuts} aria-label="城市快捷操作">
+        {shortcuts.filter(item => !item.ownerOnly || lifeProps).map(({ panel: target, icon, label }) =>
+          <button key={target} ref={target === 'directory' ? explorerTrigger : undefined} type="button" data-tool={target}
+            aria-expanded={panel === target} aria-controls={target === 'directory' ? 'city-explorer' : 'shared-city-' + target}
+            onClick={event => togglePanel(target, event.currentTarget)}>
+            <span className={styles.toolIcon}><CityGlyph name={icon} /></span><span>{label}</span>
+            {target === 'hobbies' && lifeProps?.own.hobbyMeetups.pending && <i aria-label="有约定" />}
+          </button>)}
       </nav>
-      <CityExplorer selection={selection} open={panel === 'directory'} sceneState={staticMode ? 'fallback' : scene}
+      <CityExplorer className={styles.sidePanel} selection={selection} open={panel === 'directory'} sceneState={staticMode ? 'fallback' : scene}
         focusActive={selection?.kind === 'building' || selection?.kind === 'person' ? focusedBuilding === selection.id : Boolean(selectedResident && selectedResident === ownResident && view === 'self')}
         followResident={ownResident}
         residentIds={residents} residentNames={residentNames} residentReport={selectedResident ? reports[selectedResident] : undefined}
@@ -382,18 +435,32 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {lifeProps && ownCareer && (atWorkplace || (ownResident && selectedResident === ownResident)) && <CareerPanel
           key={atWorkplace ?? 'own-career'} {...lifeProps} career={ownCareer} workplace={atWorkplace}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />}
+        {lifeProps && !selection && <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
         {lifeProps && selectedResident && ownResident && selectedResident !== ownResident && <ResidentSocialPanel
           key={selectedResident} {...lifeProps} names={residentNames} peer={selectedResident} />}
       </CityExplorer>
-      {lifeProps && ownResident && <aside id="shared-city-hobbies" className={styles.journal} hidden={panel !== 'hobbies'}>
-        <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
-          onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />
-      </aside>}
-      {lifeProps && ownResident && <aside id="shared-city-housing" className={styles.journal} hidden={panel !== 'housing'}>
-        <HousingPanel {...lifeProps} />
-      </aside>}
+      {lifeProps && ownResident && <>
+        <HudPanel id="career" title="职业" open={panel === 'career'} onClose={closeExplorer}>
+          {ownCareer && <CareerPanel {...lifeProps} career={ownCareer} onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />}
+        </HudPanel>
+        <HudPanel id="routine" title="居民日程" open={panel === 'routine'} onClose={closeExplorer}>
+          {ownProfile && <RoutinePanel {...lifeProps} names={residentNames} residentKey={[ownResident, ownProfile.name, ownProfile.avatar].join(':')}
+            usesRules={Boolean(ownEngine && ownEngine.driver === 'RULES')} />}
+        </HudPanel>
+        <HudPanel id="notes" title="给我的 Agent 递纸条" open={panel === 'notes'} onClose={closeExplorer}>
+          <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'}
+            routineRules={Boolean(ownEngine && ownEngine.driver === 'RULES' && lifeProps.own.routine.enabled)} />
+        </HudPanel>
+        <HudPanel id="hobbies" title="兴趣与活动" open={panel === 'hobbies'} onClose={closeExplorer}>
+          <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
+            onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />
+        </HudPanel>
+        <HudPanel id="housing" title="我的住处" open={panel === 'housing'} onClose={closeExplorer}>
+          <HousingPanel {...lifeProps} />
+        </HudPanel>
+      </>}
       {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}
-      <aside id="shared-city-activity" className={styles.journal} aria-label="实时城市动态" hidden={panel !== 'activity'}>
+      <HudPanel id="activity" title="城市动态" open={panel === 'activity'} onClose={closeExplorer}>
         {exploration.length > 0 && <section className={styles.meeting} aria-label="居民初次探索">
           <div className={styles.panelHead}><h2>居民初次探索</h2><small>AI 模拟</small></div>
           {exploration.map(line => <blockquote key={line.id} data-speaker={line.residentId}>
@@ -434,13 +501,13 @@ export function SharedCity({ children }: { children: ReactNode }) {
           {meeting?.status === 'completed' && meeting.surveyAgreement?.accepted && <p className={styles.memory}>双方约定一起调研公共建设中心。</p>}
           {meeting?.status === 'completed' && <p className={styles.memory}>✓ 双方已各自留下私人记忆。{(social?.completedMeetings ?? 0) > 1 ? '关系：逐渐熟悉' : '关系：初次认识'}</p>}
         </section>}
-        <div className={styles.panelHead}><h2>城市动态</h2><small>{snapshot ? `事件 #${Number(snapshot.revision) + (social?.revision ?? 0) + (survey?.revision ?? 0)}` : '等待连接'}</small></div>
-        {events.length ? <ol>{events.map((event) => <li key={event.id}><i data-resident={event.residentId} />
+        <div className={styles.panelHead}><h3>最近发生</h3><small>{snapshot ? `事件 #${Number(snapshot.revision) + (social?.revision ?? 0) + (survey?.revision ?? 0)}` : '等待连接'}</small></div>
+        {events.length ? <ol className={styles.activityList}>{events.map((event) => <li key={event.id}><i data-resident={event.residentId} />
           <div>{event.text}</div>
           <time dateTime={new Date(event.happenedAt).toISOString()}>{new Date(event.happenedAt).toLocaleTimeString('zh-CN', { hour12: false })}</time>
         </li>)}</ol> : <p>等待居民首次行动。所有位置和事件都来自同一个服务端存档。</p>}
         <div className={styles.journalFooter}>{snapshot?.running === false ? '本轮规则活动暂未继续' : '链下规则模拟 · 非链上交易'} {live3d && fps > 0 && <span>{fps} FPS</span>}</div>
-      </aside>
+      </HudPanel>
       </>}
     </section>
   </div>;
