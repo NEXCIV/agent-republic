@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
+import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
 import { RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
@@ -227,6 +228,65 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   </section>;
 }
 
+function StallCoverCard({ own, active, names, at, connected }: {
+  own?: OwnLifeView; active: NonNullable<SharedPilotView['life']['breakfastStall']>;
+  names: Record<string, string>; at: number; connected: boolean;
+}) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const [draft, setDraft] = useState<{ wage?: number; seconds?: typeof COVER_SECONDS[number] }>({});
+  const view = own?.stall.coverage;
+  const isOwner = own?.stall.isSeller;
+  const cover = active.cover;
+  const pending = cover?.stage === 'offered' ? cover : undefined;
+  const helper = cover?.helper ? names[cover.helper] ?? cover.helper : undefined;
+  const duration = draft.seconds ?? pending?.seconds ?? COVER_SECONDS[1];
+  const seconds = view?.durations.includes(duration) ? duration : view?.durations[0];
+  const wage = Math.min(view?.maxWage ?? 0, draft.wage ?? pending?.wage ?? 3);
+  if (!cover && (!isOwner || active.status !== 'open')) return null;
+
+  return <section className={styles.lifeCard} aria-label="早餐摊代班">
+    <strong>代班委托</strong>
+    {pending && <p role="status">{pending.seconds} 秒 · 工钱 {pending.wage} 张 · 还可接单 {Math.ceil(Math.max(0, pending.expiresAt - at) / 1000)} 秒</p>}
+    {cover?.stage === 'expired' && <p role="status">委托已到期，摊主继续营业。</p>}
+    {cover?.stage === 'cancelled' && <p role="status">摊主已撤回委托。</p>}
+    {cover?.stage === 'travelling' && <p role="status">{helper}正前往摊位，摊主继续营业。</p>}
+    {cover?.stage === 'covering' && <p role="status">{helper}正在代班{isOwner && '，你可以离开'}。{Math.ceil(Math.max(0, (cover.endsAt ?? at) - at) / 1000)} 秒后收摊并发工钱。</p>}
+    {view?.accept && <div className={styles.lifeButtons}>
+      <button type="button" disabled={locked} onClick={() => {
+        if (view.accept) void submit(view.accept, '已接班，前往早餐摊。');
+      }}>接下代班</button>
+      {view.walkSeconds !== undefined && <small>预计步行 {view.walkSeconds} 秒</small>}
+    </div>}
+    {isOwner && view && seconds && <details>
+      <summary>{pending ? '调整工钱和时长' : '找人代班'}</summary>
+      <form className={styles.stallSettings} onSubmit={event => {
+        event.preventDefault();
+        void submit({ action: 'offerStallCover', stallId: active.id, previousOfferId: pending?.id, wage, seconds },
+          pending ? '已更新代班委托。' : '已发布委托并预留工钱。');
+      }}>
+        <div className={styles.stallFields}>
+          <label>工钱<select aria-label="代班工钱" value={wage} onChange={event => setDraft({ ...draft, wage: Number(event.target.value) })}>
+            {Array.from({ length: view.maxWage }, (_, index) => index + 1).map(value => <option key={value} value={value}>{value} 张</option>)}
+          </select></label>
+          <label>代班时长<select aria-label="代班时长" value={seconds}
+            onChange={event => setDraft({ ...draft, seconds: event.target.value === '15' ? 15 : 30 })}>
+            {view.durations.map(value => <option key={value} value={value}>{value} 秒</option>)}
+          </select></label>
+        </div>
+        <small>发布时预留工钱，到期无人接单会退回。代班完成后自动收摊。</small>
+        <div className={styles.lifeButtons}>
+          <button type="submit" disabled={locked}>{pending ? '更新代班委托' : '发布代班委托'}</button>
+        </div>
+      </form>
+    </details>}
+    {view?.cancel && <div className={styles.lifeButtons}><button type="button" disabled={locked} onClick={() => {
+      if (view.cancel) void submit(view.cancel, '委托已撤回，预留工钱已退回。');
+    }}>撤回委托</button></div>}
+    {isOwner && !seconds && !helper && <small>有货、余额和剩余营业时间充足时可以发布委托。</small>}
+    {feedback}
+  </section>;
+}
+
 function BreakfastStall({ own, active, names, at, connected }: {
   own?: OwnLifeView; active: SharedPilotView['life']['breakfastStall']; names: Record<string, string>; at: number; connected: boolean;
 }) {
@@ -243,9 +303,10 @@ function BreakfastStall({ own, active, names, at, connected }: {
   return <section className={styles.lifeCard} aria-label="早餐摊">
     <strong>早餐摊</strong>
     {active ? <>
-      <p role="status">{names[active.seller] ?? active.seller} · {active.status === 'travelling' ? '正前往摊位' : '营业中'}</p>
+      <p role="status">{names[active.operator] ?? active.operator} · {active.status === 'travelling' ? '正前往摊位' : '营业中'}</p>
       <small role="status">早餐面包 {active.stock} 份 · 每份 {active.price} 张生活券</small>
       {active.status === 'open' && <small>距收摊 {Math.ceil(Math.max(0, active.closesAt - at) / 1000)} 秒</small>}
+      <StallCoverCard own={own} active={active} names={names} at={at} connected={connected} />
       {stall?.isSeller && <>
         <div className={styles.stallFields}>
           <label>调整售价<select aria-label="调整售价" value={changedPrice} onChange={event => setDraft({ id: active.id, price: Number(event.target.value) })}>
@@ -255,7 +316,7 @@ function BreakfastStall({ own, active, names, at, connected }: {
         <div className={styles.lifeButtons}>
           <button type="button" disabled={locked || changedPrice === active.price} onClick={() =>
             void submit({ action: 'priceStall', stallId: active.id, revision: active.revision, price: changedPrice }, '摊位已更新售价。')}>更新售价</button>
-          <button type="button" disabled={locked} onClick={() =>
+          <button type="button" disabled={locked || Boolean(active.cover?.helper)} onClick={() =>
             void submit({ action: 'closeStall', stallId: active.id, revision: active.revision }, '已收摊，账目已结算。')}>收摊并结算</button>
         </div>
       </>}
@@ -267,11 +328,14 @@ function BreakfastStall({ own, active, names, at, connected }: {
         {order.action === 'buyStall' ? '购买早餐面包 · ' + active.price + ' 张' : '前往早餐摊'}
       </button></div>}
     </> : <p>摊位空闲</p>}
+    {stall?.coverResult && <p role="status">{stall.coverResult.status === 'completed'
+      ? (stall.coverResult.role === 'helper' ? '代班完成 · 收到 ' : '代班完成 · 已付 ') + stall.coverResult.wage + ' 张工钱'
+      : stall.coverResult.role === 'owner' ? '预留工钱已退回 · ' + stall.coverResult.wage + ' 张' : '上次代班未开始'}</p>}
     {stall?.purchase && <small>最近购买 · 支出 {stall.purchase.paid} 张 · 精力恢复 {stall.purchase.recovered}</small>}
     {stall?.report && <div className={styles.lifeCard} role="region" aria-label="上次摆摊账目">
       <strong>上次摆摊账目</strong>
       <small>卖出 {stall.report.sold} / {stall.report.quantity} 份 · 剩余 {stall.report.leftover} 份</small>
-      <small>进货 {stall.report.cost} 张 · 营收 {stall.report.revenue} 张</small>
+      <small>进货 {stall.report.cost} 张 · 营收 {stall.report.revenue} 张{Boolean(stall.report.wages) && ' · 工钱 ' + stall.report.wages + ' 张'}</small>
       <p>{stall.report.balance === 0 ? '收支相抵' : (stall.report.balance > 0 ? '赚了 ' : '亏了 ') + Math.abs(stall.report.balance) + ' 张生活券'}</p>
     </div>}
     {stall && (!active || stall.isSeller) && <details>

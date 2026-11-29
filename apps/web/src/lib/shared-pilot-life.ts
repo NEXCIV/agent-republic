@@ -13,7 +13,8 @@ import { deliveryOpen, DELIVERY_ENERGY, DELIVERY_PAY, PICKUP_WINDOW_MS, supplyAc
 import { chooseLeaseRenewal, HOME_REST_ENERGY, HOME_REST_MS, HOMES, housingActions, housingView, RENT_PERIOD_MS,
   type HomeId, type HousingLedger } from './shared-pilot-housing';
 import { breakfastActions, BREAKFAST_LABEL, BREAKFAST_UNIT_COST, closeStall, preferStall, publicStall,
-  stallActive, stallView, type BreakfastMarket } from './shared-pilot-breakfast';
+  stallActive, stallView, type ActiveStall, type BreakfastMarket } from './shared-pilot-breakfast';
+import { COVER_WAIT_MS, coverAssigned, stallBusyUntil, stallCoverActions, stallCoverView } from './shared-pilot-stall-cover';
 import { OUTINGS } from './shared-pilot-hobby-routes';
 
 export const STARTER_TICKETS = 12;
@@ -57,6 +58,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   ...supplyActions,
   ...housingActions,
   ...breakfastActions,
+  ...stallCoverActions,
 ]);
 export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
@@ -93,6 +95,7 @@ export type LifeState = {
 };
 type PairContext = { canTalk: boolean; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
 export type LifeContext = { commute?: (home: HomeId, job: JobId, who: Resident) => number | undefined;
+  coverageDistance?: (who: Resident) => number;
   stallDistance?: (who: Resident) => number;
   stallVisitArrival?: (who: Resident) => number | undefined;
   homeDistance?: (who: Resident, home: HomeId) => number;
@@ -145,7 +148,7 @@ export function residentRoutine(life: LifeState, who: Resident) {
 export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
 const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[who]?.shift?.endsAt ?? 0, life.hobbies?.profiles[who]?.activity?.endsAt ?? 0,
   life.routines?.[who]?.restUntil ?? 0, life.routines?.[who]?.benchUntil ?? 0, life.housing?.[who]?.rest?.endsAt ?? 0,
-  life.breakfast?.active?.seller === who ? life.breakfast.active.closesAt : 0,
+  stallBusyUntil(life.breakfast?.active, who),
   life.marketVisits?.[who]?.result ? 0 : life.marketVisits?.[who]?.deadline ?? 0,
   life.supplyDeliveries?.[who]?.stage === 'toPier' || life.supplyDeliveries?.[who]?.stage === 'toMarket'
     ? life.supplyDeliveries[who]?.arrivesAt ?? 0 : 0);
@@ -195,6 +198,54 @@ function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
     .sort((a, b) => a.happenedAt - b.happenedAt).slice(-30);
 }
 
+function releaseCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number, stage: 'expired' | 'cancelled') {
+  const cover = stall.cover;
+  if (!cover || cover.stage === 'expired' || cover.stage === 'cancelled') return;
+  const { id, wage, seconds, expiresAt, attempt } = cover;
+  const helper = coverAssigned(cover) ? cover.helper : undefined;
+  (life.tickets ??= {})[stall.seller] = balanceOf(life, stall.seller) + wage;
+  const results = market.coverResults ??= {};
+  results[stall.seller] = { role: 'owner', status: stage, wage, at, partner: helper };
+  if (helper) results[helper] = { role: 'helper', status: stage, wage, at, partner: stall.seller };
+  recordRoutine(residentRoutine(life, stall.seller), at, stage === 'cancelled' ? '撤回代班委托，退回工钱' : '代班未开始，退回预留工钱',
+    { ticketChange: wage });
+  stall.cover = { id, wage, seconds, expiresAt, attempt, stage };
+}
+
+function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number,
+  tripArrival?: (who: Resident, tripId: string) => number | undefined) {
+  const cover = stall.cover;
+  if (!cover) return false;
+  if (cover.stage === 'offered' && at >= cover.expiresAt) {
+    releaseCover(life, market, stall, cover.expiresAt, 'expired');
+    return true;
+  }
+  let changed = false;
+  if (cover.stage === 'travelling' && at >= cover.arrivesAt) {
+    if (tripArrival?.(cover.helper, cover.tripId) !== cover.arrivesAt) {
+      releaseCover(life, market, stall, cover.arrivesAt, 'expired');
+      return true;
+    }
+    cover.stage = 'covering';
+    stall.closesAt = cover.endsAt;
+    recordRoutine(residentRoutine(life, cover.helper), cover.arrivesAt, '到达早餐摊并开始代班');
+    recordRoutine(residentRoutine(life, stall.seller), cover.arrivesAt, '早餐摊已交接，可以离开');
+    changed = true;
+  }
+  if (cover.stage === 'covering' && at >= cover.endsAt) {
+    const { helper, wage, endsAt } = cover;
+    (life.tickets ??= {})[helper] = balanceOf(life, helper) + wage;
+    stall.wages = (stall.wages ?? 0) + wage;
+    const results = market.coverResults ??= {};
+    results[helper] = { role: 'helper', status: 'completed', wage, at: endsAt, partner: stall.seller };
+    results[stall.seller] = { role: 'owner', status: 'completed', wage, at: endsAt, partner: helper };
+    recordRoutine(residentRoutine(life, helper), endsAt, '完成早餐摊代班', { ticketChange: wage });
+    delete stall.cover;
+    return true;
+  }
+  return changed;
+}
+
 export function advanceLife(life: LifeState, at: number, arrival: Parameters<typeof settlePlans>[2],
   tripArrival?: (who: Resident, tripId: string) => number | undefined) {
   let changed = settlePlans(life.dialogues, at, arrival, (plan, at) => {
@@ -206,7 +257,9 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
   const breakfast = life.breakfast;
   const stall = breakfast?.active;
   if (breakfast && stall) {
+    if (advanceBreakfastCover(life, breakfast, stall, at, tripArrival)) changed = true;
     if (at >= stall.closesAt) {
+      releaseCover(life, breakfast, stall, stall.closesAt, 'expired');
       closeStall(breakfast, stall, stall.closesAt);
       recordRoutine(residentRoutine(life, stall.seller), stall.closesAt, BREAKFAST_LABEL + '营业结束');
       changed = true;
@@ -354,7 +407,7 @@ type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffe
   help: () => void; meet: (peer: Resident, group: number) => number; newId: () => string; hobby: (action: HobbyCommand) => void;
   homeTrip: (homeId: HomeId, label: string) => { tripId: string; arrivesAt: number };
   supplyTrip: (target: 'pier' | 'market') => { tripId: string; arrivesAt: number };
-  stallTrip: (side: 'seller' | 'buyer') => { tripId: string; arrivesAt: number };
+  stallTrip: (side: 'seller' | 'buyer' | 'helper') => { tripId: string; arrivesAt: number };
   marketTrip: () => { tripId: string; arrivesAt: number };
   goToHobby: (destination: HobbyDestination) => string };
 export class LifeActionError extends Error {
@@ -397,6 +450,45 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       recordRoutine(residentRoutine(life, actor), at, '为早餐摊进货 ' + quantity + ' 份', { ticketChange: -cost, reason });
       break;
     }
+    case 'offerStallCover': {
+      const stall = stallActive(life.breakfast, at);
+      const { durations, maxWage } = ownStallCover(life, actor, at, context);
+      const pending = stall?.cover?.stage === 'offered' ? stall.cover : undefined;
+      if (!stall || stall.id !== action.stallId || action.previousOfferId !== pending?.id
+        || !durations.includes(action.seconds) || action.wage > maxWage) {
+        throw new LifeActionError('CONFLICT', '请确认摊位营业、剩余时间和预留工钱。');
+      }
+      const adjustment = (pending?.wage ?? 0) - action.wage;
+      (life.tickets ??= {})[actor] = balanceOf(life, actor) + adjustment;
+      stall.cover = { id: effects.newId(), stage: 'offered', wage: action.wage, seconds: action.seconds,
+        expiresAt: Math.min(at + COVER_WAIT_MS, stall.closesAt - action.seconds * 1000),
+        attempt: pending?.attempt ?? (stall.cover?.attempt ?? 0) + 1 };
+      recordRoutine(residentRoutine(life, actor), at, pending ? '更新早餐摊代班委托' : '发布早餐摊代班委托',
+        { ticketChange: adjustment, reason });
+      break;
+    }
+    case 'cancelStallCover': {
+      const stall = stallActive(life.breakfast, at);
+      const { cancel } = ownStallCover(life, actor, at, context);
+      if (!stall || cancel?.offerId !== action.offerId || cancel.stallId !== action.stallId) {
+        throw new LifeActionError('CONFLICT', '该委托已更新或已有帮工接班。');
+      }
+      releaseCover(life, life.breakfast!, stall, at, 'cancelled');
+      break;
+    }
+    case 'acceptStallCover': {
+      const stall = stallActive(life.breakfast, at);
+      const { accept } = ownStallCover(life, actor, at, context);
+      if (!stall || stall.cover?.stage !== 'offered' || accept?.offerId !== action.offerId || accept.stallId !== action.stallId) {
+        throw new LifeActionError('CONFLICT', '委托已更新，或你暂时无法在营业时间内代班。');
+      }
+      const { tripId, arrivesAt } = effects.stallTrip('helper');
+      const endsAt = arrivesAt + stall.cover.seconds * 1000;
+      if (endsAt > stall.closesAt) throw new LifeActionError('CONFLICT', '步行到摊位后，剩余营业时间不足以代班。');
+      stall.cover = { ...stall.cover, stage: 'travelling', helper: actor, tripId, arrivesAt, endsAt };
+      recordRoutine(residentRoutine(life, actor), at, '接下早餐摊代班，前往摊位', { reason });
+      break;
+    }
     case 'priceStall':
     case 'closeStall': {
       const stall = stallActive(life.breakfast, at);
@@ -408,6 +500,8 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         stall.revision++;
         recordRoutine(residentRoutine(life, actor), at, '早餐面包改为 ' + action.price + ' 张生活券');
       } else {
+        if (coverAssigned(stall.cover)) throw new LifeActionError('CONFLICT', '已有居民接班，代班结束后将自动收摊。');
+        releaseCover(life, life.breakfast!, stall, at, 'cancelled');
         closeStall(life.breakfast!, stall, at);
         recordRoutine(residentRoutine(life, actor), at, '收起早餐摊', { reason });
       }
@@ -753,9 +847,15 @@ function ownHousing(life: LifeState, actor: Resident, at: number, context: LifeC
     Boolean(context.free[actor]), home => job ? context.commute?.(home, job, actor) : undefined);
 }
 
+function ownStallCover(life: LifeState, actor: Resident, at: number, context: LifeContext) {
+  return stallCoverView(stallActive(life.breakfast, at), actor, at, balanceOf(life, actor), Boolean(context.free[actor]),
+    context.coverageDistance?.(actor) ?? Infinity);
+}
+
 function ownStall(life: LifeState, actor: Resident, at: number, context: LifeContext) {
-  return stallView(life.breakfast, life.workplaces, actor, at, balanceOf(life, actor), routineOf(life.routines, actor).energy,
-    Boolean(context.free[actor]), context.stallDistance?.(actor) ?? Infinity, context.stallVisitArrival?.(actor));
+  return { ...stallView(life.breakfast, life.workplaces, actor, at, balanceOf(life, actor), routineOf(life.routines, actor).energy,
+    Boolean(context.free[actor]), context.stallDistance?.(actor) ?? Infinity, context.stallVisitArrival?.(actor)),
+    coverage: ownStallCover(life, actor, at, context), coverResult: life.breakfast?.coverResults?.[actor] };
 }
 
 type NextActivity = { label: string; reason?: string; command?: LifeIntent };
@@ -766,10 +866,23 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   const routine = routineOf(life.routines, actor);
   if (!routine.enabled) return;
   const career = life.careers[actor]!;
-  if (stall.isSeller && stall.active) {
-    const { stock, id, revision } = stall.active;
+  if (stall.active?.cover?.helper === actor) {
+    return { label: stall.active.cover.stage === 'travelling' ? '前往早餐摊代班' : '正在代班，结束后领取工钱' };
+  }
+  if (stall.isSeller && stall.active?.operator === actor) {
+    const { stock, id, revision, status } = stall.active;
+    const cover = life.breakfast?.active?.cover;
+    if (cover?.stage === 'travelling') return { label: '继续营业，等帮工到场' };
     if (stall.auto && stock === 0) return { label: '收摊', reason: '面包已售罄', command: { action: 'closeStall', stallId: id, revision } };
-    return { label: stall.active.status === 'travelling' ? '前往早餐摊准备营业' : '经营早餐摊' };
+    if (stall.auto && routine.energy <= REST_THRESHOLD && stall.coverage.durations.includes(15)) {
+      const retry = cover?.stage === 'expired' && cover.attempt < 2 && stock >= 2;
+      const wage = retry ? cover.wage + 1 : 2;
+      if ((!cover || retry) && stall.coverage.maxWage >= wage) return { label: retry ? '提高工钱重新找代班' : '找居民代班',
+        reason: retry ? '第一份委托无人接，摊位还有库存和营业时间' : '精力偏低，希望有人接班后能去休息',
+        command: { action: 'offerStallCover', stallId: id, wage, seconds: 15 } };
+    }
+    return { label: status === 'travelling' ? '前往早餐摊准备营业' : '经营早餐摊',
+      reason: cover?.stage === 'expired' ? '代班工钱已退回，继续营业到收摊' : undefined };
   }
   if (housing.rest) return { label: at < housing.rest.arrivesAt ? '回家后休息' : '休息后再安排活动' };
   if (deliveryOpen(delivery.current, at)) {
@@ -822,6 +935,9 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   }
   if (meetup) return meetup;
   if (meetups.pending) return { label: '等待约定时间或对方回应' };
+  if (stall.coverage.accept && stall.coverage.recommended) {
+    return { label: '接下早餐摊代班', reason: '有空到场，工钱与路程和时长相称', command: stall.coverage.accept };
+  }
   if (stall.autonomousOpening) {
     const { quantity } = stall.autonomousOpening;
     return { label: '进货并开早餐摊', reason: stall.report ? '上场卖了 ' + stall.report.sold + ' 份，这场准备 ' + quantity + ' 份'

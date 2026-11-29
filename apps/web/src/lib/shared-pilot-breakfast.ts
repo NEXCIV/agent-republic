@@ -2,6 +2,8 @@ import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } 
 import { z } from 'zod';
 import { foodReserve, foodStock, MARKET_ITEMS, type WorkplaceState } from './shared-pilot-workplaces';
 
+import { coverProjection, stallOperator, type StallCover, type StallCoverReceipt } from './shared-pilot-stall-cover';
+
 export const BREAKFAST_LABEL = '早餐摊';
 export const BREAKFAST_UNIT_COST = 2;
 export const BREAKFAST_MAX_BATCH = 4;
@@ -28,13 +30,14 @@ export const breakfastActions = [
 type Intent<T = z.infer<(typeof breakfastActions)[number]>> = T extends { requestId: string } ? Omit<T, 'requestId'> : never;
 type Open = Extract<Intent, { action: 'openStall' }>;
 type Order = Extract<Intent, { action: 'visitStall' | 'buyStall' }>;
-type ActiveStall = {
+export type ActiveStall = {
   id: string; seller: Resident; tripId: string; opensAt: number; closesAt: number; arrived: boolean;
   revision: number; price: number; quantity: number; stock: number; cost: number; revenue: number;
+  cover?: StallCover; wages?: number;
 };
 type Report = {
   closedAt: number; quantity: number; leftover: number; sold: number; price: number;
-  cost: number; revenue: number; balance: number;
+  cost: number; revenue: number; balance: number; wages?: number;
 };
 type Purchase = { at: number; paid: number; recovered: number };
 export type BreakfastMarket = {
@@ -42,6 +45,7 @@ export type BreakfastMarket = {
   reports?: Partial<Record<Resident, Report>>;
   purchases?: Partial<Record<Resident, Purchase>>;
   auto?: Partial<Record<Resident, true>>;
+  coverResults?: Partial<Record<Resident, StallCoverReceipt>>;
 };
 
 export function stallActive(market: BreakfastMarket | undefined, at: number) {
@@ -52,12 +56,14 @@ export function publicStall(market: BreakfastMarket | undefined, at: number) {
   const stall = stallActive(market, at);
   if (!stall) return null;
   const { id, seller, opensAt, closesAt, price, stock, revision } = stall;
-  return { id, seller, opensAt, closesAt, price, stock, revision, status: stall.arrived ? 'open' as const : 'travelling' as const };
+  return { id, seller, opensAt, closesAt, price, stock, revision, operator: stallOperator(stall), cover: coverProjection(stall.cover),
+    status: stall.arrived ? 'open' as const : 'travelling' as const };
 }
 
 export function closeStall(market: BreakfastMarket, stall: ActiveStall, at: number) {
   const { quantity, stock, price, cost, revenue } = stall;
-  const report = { closedAt: at, quantity, leftover: stock, sold: quantity - stock, price, cost, revenue, balance: revenue - cost };
+  const wages = stall.wages ?? 0;
+  const report = { closedAt: at, quantity, leftover: stock, sold: quantity - stock, price, cost, revenue, wages, balance: revenue - cost - wages };
   (market.reports ??= {})[stall.seller] = report;
   delete market.active;
   return report;

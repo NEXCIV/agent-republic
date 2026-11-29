@@ -298,7 +298,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
               : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
-              : snapshot?.life.breakfastStall?.seller === id && snapshot.life.breakfastStall.status === 'open' ? '正在经营早餐摊'
+              : snapshot?.life.breakfastStall?.operator === id && snapshot.life.breakfastStall.status === 'open'
+                ? (snapshot.life.breakfastStall.seller === id ? '正在经营早餐摊' : '正在早餐摊代班')
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.homeResting.includes(id) ? '在家休息'
               : snapshot?.life.resting.includes(id) ? '正在休息'

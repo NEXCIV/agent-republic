@@ -744,6 +744,116 @@ sqliteTest('settles one breakfast sale and lets residents react to price and sal
   } finally { t.close(); }
 });
 
+sqliteTest('returns unclaimed stall wages and pays a substitute only after serving the full shift', async () => {
+  const t = city();
+  try {
+    const owner = await t.claim('黎禾', 'service');
+    const helper = await t.claim('小杉', 'builder');
+    const customer = await t.claim('小源', 'citizen');
+    const act = (cookie: string, action: object) => t.change({ requestId: randomUUID(), ...action }, cookie);
+    const send = async (cookie: string, action: object) => {
+      const response = await act(cookie, action);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const balance = async (cookie: string) => (await own(cookie)).budget.balance;
+    const stall = async () => (await t.get()).life.breakfastStall;
+    for (const profile of [owner, helper, customer]) {
+      await send(profile.cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+    }
+    t.advanceTo(Math.max(...await Promise.all([owner, helper, customer].map(async profile => (await own(profile.cookie)).hobby.activity.endsAt))) + 17_000);
+    for (let index = 0; index < 2; index++) {
+      await send(owner.cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+      t.advanceTo((await own(owner.cookie)).hobby.activity.endsAt + 17_000);
+    }
+    expect((await own(owner.cookie)).routine.energy).toBe(34);
+    await send(owner.cookie, { action: 'openStall', quantity: 3, price: 3, minutes: 2 });
+    t.advanceTo((await stall()).opensAt);
+    const stallId = (await stall()).id;
+    for (const profile of [helper, customer]) await send(profile.cookie, { action: 'visitStall', stallId });
+    t.advanceTo(Math.max(...(await t.get()).residents.map((resident: { movement: { arrivesAt: number } }) => resident.movement.arrivesAt)));
+    await t.get();
+    const publish = { action: 'offerStallCover', stallId, wage: 1, seconds: 30 };
+    expect((await act('', publish)).status).toBe(401);
+    expect((await act(owner.cookie, { ...publish, wage: 0 })).status).toBe(400);
+    expect((await act(owner.cookie, { ...publish, wage: 8 })).status).toBe(409);
+    expect((await act(helper.cookie, publish)).status).toBe(409);
+    const replayAt = (await t.get()).serverTime;
+    t.restart();
+    const baseline = readFileSync(t.file);
+
+    await send(owner.cookie, publish);
+    const firstOffer = (await stall()).cover;
+    expect(await balance(owner.cookie)).toBe(5);
+    expect((await act(owner.cookie, { action: 'acceptStallCover', stallId, offerId: firstOffer.id })).status).toBe(409);
+    await send(helper.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(helper.cookie)).routine.next.command?.action).not.toBe('acceptStallCover');
+    t.tick();
+    expect((await stall()).cover.stage).toBe('offered');
+    t.advanceTo(firstOffer.expiresAt);
+    expect((await stall()).cover.stage).toBe('expired');
+    expect((await stall()).operator).toBe('01');
+    expect(await balance(owner.cookie)).toBe(6);
+    expect(await balance(helper.cookie)).toBe(12);
+    expect((await act(helper.cookie, { action: 'acceptStallCover', stallId, offerId: firstOffer.id })).status).toBe(409);
+    t.restart();
+    expect(await balance(owner.cookie)).toBe(6);
+    await send(helper.cookie, { action: 'setRoutine', enabled: false });
+    await send(owner.cookie, { action: 'setStallAuto', enabled: true });
+    await send(owner.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(owner.cookie)).routine.next.command).toMatchObject({ action: 'offerStallCover', wage: 2 });
+    t.tick();
+    const retried = (await stall()).cover;
+    expect(retried).toMatchObject({ stage: 'offered', wage: 2, seconds: 15 });
+    t.advanceTo(retried.expiresAt);
+    expect(await balance(owner.cookie)).toBe(6);
+    expect((await own(owner.cookie)).routine.next.label).toBe('经营早餐摊');
+
+    t.restart();
+    writeFileSync(t.file, baseline);
+    t.advanceTo(replayAt);
+    await send(owner.cookie, publish);
+    const oldOffer = (await stall()).cover;
+    await send(owner.cookie, { ...publish, previousOfferId: oldOffer.id, wage: 4 });
+    const updated = (await stall()).cover;
+    expect(await balance(owner.cookie)).toBe(2);
+    expect((await act(helper.cookie, { action: 'acceptStallCover', stallId, offerId: oldOffer.id })).status).toBe(409);
+    await send(helper.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(helper.cookie)).routine.next.command).toMatchObject({ action: 'acceptStallCover', offerId: updated.id });
+    t.tick();
+    const assigned = (await stall()).cover;
+    expect(assigned.stage).toBe('travelling');
+    expect((await stall()).operator).toBe('01');
+    expect(await balance(helper.cookie)).toBe(12);
+    expect((await act(customer.cookie, { action: 'acceptStallCover', stallId, offerId: updated.id })).status).toBe(409);
+    expect((await act(owner.cookie, { action: 'restHere' })).status).toBe(409);
+    expect((await act(owner.cookie, { action: 'cancelStallCover', stallId, offerId: updated.id })).status).toBe(409);
+    t.advanceTo(assigned.arrivesAt);
+    const handover = await stall();
+    expect(handover).toMatchObject({ status: 'open', operator: '02', cover: { stage: 'covering', helper: '02' } });
+    expect((await own(owner.cookie)).freeToTravel).toBe(true);
+    expect((await own(helper.cookie)).freeToTravel).toBe(false);
+    const { key } = await (await t.change({ action: 'issue' }, owner.cookie)).json();
+    expect((await t.agent(key, { action: 'moveTo', destination: { place: 'plaza' }, requestId: randomUUID() })).ok).toBe(true);
+    await send(customer.cookie, { action: 'buyStall', stallId, revision: handover.revision });
+    expect((await stall()).stock).toBe(2);
+    expect(await balance(owner.cookie)).toBe(5);
+    expect(await balance(helper.cookie)).toBe(12);
+    t.restart();
+    t.advanceTo(handover.cover.endsAt - 1);
+    expect(await balance(helper.cookie)).toBe(12);
+    t.advanceTo(handover.cover.endsAt);
+    expect(await stall()).toBeNull();
+    expect(await balance(helper.cookie)).toBe(16);
+    expect(await balance(owner.cookie)).toBe(5);
+    expect((await own(owner.cookie)).stall.report).toMatchObject({ cost: 6, revenue: 3, wages: 4, balance: -7 });
+    expect((await own(helper.cookie)).stall.coverResult).toMatchObject({ status: 'completed', wage: 4, role: 'helper' });
+    expect((await own(customer.cookie)).stall.coverResult).toBeUndefined();
+    t.restart();
+    expect(await balance(helper.cookie)).toBe(16);
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();
