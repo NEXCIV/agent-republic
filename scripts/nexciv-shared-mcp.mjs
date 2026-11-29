@@ -46,6 +46,9 @@ const action = z.union([
   z.strictObject({ requestId, action: z.literal('socialOffer'), target: z.enum(['01', '02']),
     verb: z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']) }),
   z.strictObject({ requestId, action: z.literal('socialReply'), offerId: z.uuidv4(), decision: z.enum(['accept', 'decline']) }),
+  z.strictObject({ requestId, action: z.literal('setHobby'), hobby: z.enum(['photo', 'run']), auto: z.boolean() }),
+  z.strictObject({ requestId, action: z.literal('startHobby'), hobby: z.enum(['photo', 'run']),
+    withNpc: z.boolean(), site: z.enum(['plaza', 'cafe', 'pier']).optional() }),
   ...['lakeCast', 'lakeRecast'].map(action => z.strictObject({ requestId, action: z.literal(action),
     visitId: z.string().regex(/^fishing-[1-9]\d{0,12}$/), revision: z.number().int(), observedAt: z.number().int(),
     spotId: z.enum(['reed-edge', 'reed-gap', 'reed-bay', 'dock-shade', 'dock-edge', 'dock-mooring', 'deep-ledge', 'deep-base', 'deep-open']) })),
@@ -81,9 +84,9 @@ const resolution = z.union([
 ]);
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'nexciv-shared', version: '0.8.0' });
+  const server = new McpServer({ name: 'nexciv-shared', version: '0.9.0' });
   server.registerTool('observe_shared_city', {
-    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.careerActions 列出现在能做的工作，可直接把其中的 command 交给 act_in_shared_city。lifeSelf 也提供关系和邀请。theatre 提供场次及可选动作。',
+    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作及兴趣动作，可把 command 交给 act_in_shared_city。兴趣观察还包括和阿榆的熟悉度及参加过的活动。theatre 提供场次及可选动作。',
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {

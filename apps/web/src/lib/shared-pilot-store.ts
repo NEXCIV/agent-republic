@@ -27,6 +27,9 @@ import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreConte
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
   lifeProjection, otherResident, ownLife, performLife, type LifeState } from './shared-pilot-life';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
+import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
+  updateHobby, type HobbyDestination } from './shared-pilot-hobbies';
+import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 
 // E3-05 isolated local integration pilot. Not the official WorldFrame and never
 // exposed by a route, guest service, or wallet API. Two operator-controlled slots.
@@ -499,6 +502,15 @@ export class SharedPilotStore {
     if (advanceSurvey(survey, at, residents)) this.saveSurvey(survey);
     this.coffee.settle(at);
     this.fishing.settle(at);
+    const hobbies = social.life?.hobbies;
+    if (hobbies && advanceHobbies(hobbies, at, actor => this.lifeContext(at, social, survey).free[actor], activity => {
+      try {
+        return startHobbyJourney(activity, destination => this.beginHobbyMove(destination, at));
+      } catch (error) {
+        if (!(error instanceof SharedPilotError) || !['BUSY', 'LIMIT_REACHED', 'UNREACHABLE'].includes(error.code)) throw error;
+        return undefined;
+      }
+    })) this.saveSocial(social);
     this.assignWorksBriefs(at);
     this.db.prepare(`UPDATE shared_pilot_works_goals SET closed_at=(
       SELECT completed_at + ? FROM shared_pilot_moves WHERE seq=inspection_seq
@@ -729,6 +741,7 @@ export class SharedPilotStore {
 
   private requireMovementSlot(actor: SharedPilotResidentId, at: number) {
     const { life } = this.readSocial();
+    if (hobbyOccupied(life?.hobbies, actor, at)) throw new SharedPilotError('BUSY', '居民正在参加兴趣活动。');
     if (activeShift(life, actor, at)) throw new SharedPilotError('BUSY', '居民正在上班，请先结束当前班次。');
     if (activeOuting(life, actor, at)) throw new SharedPilotError('BUSY', '居民正在赴约。');
     if (this.coffee.sipping(actor, at)) throw new SharedPilotError('BUSY', '居民正在喝咖啡。');
@@ -794,7 +807,7 @@ export class SharedPilotStore {
       const last = this.lastMove(id);
       const recentRoute = last ? JSON.parse(last.route_json) as ActivityRoute : undefined;
       const busy = surveyOrMeeting || resident.moving || this.coffee.active(id, at) || this.fishing.active(at, id)
-        || activeShift(social.life, id, at) || activeOuting(social.life, id, at)
+        || activeShift(social.life, id, at) || activeOuting(social.life, id, at) || hobbyOccupied(social.life?.hobbies, id, at)
         || this.latestWorksGoal(id)?.closed_at === null || inspections.some(visit => visit.residentId === id)
         || Boolean(last && (recentRoute?.benchRest && benchRest(last, at).stage === 'resting'
           || recentRoute?.noticeRead && councilRead(last, at).stage === 'reading'));
@@ -1206,6 +1219,7 @@ export class SharedPilotStore {
     const free = (actor: SharedPilotResidentId) => {
       const last = this.lastMove(actor);
       if (booked || last?.completed_at === null || activeShift(social.life, actor, at) || activeOuting(social.life, actor, at)
+        || hobbyOccupied(social.life?.hobbies, actor, at)
         || this.coffee.active(actor, at) || this.coffee.sipping(actor, at) || this.fishing.active(at, actor)
         || this.claimedWorksGoal(actor) || inspections.some(visit => visit.residentId === actor)) return false;
       if (!last) return true;
@@ -1218,6 +1232,17 @@ export class SharedPilotStore {
     const nearPlace = (place: SharedPilotPlaceId) => [a!, b!].every(resident => localDistance(resident.position, point(place)) <= 18);
     return { free: { '01': free('01'), '02': free('02') }, near: localDistance(a!.position, b!.position) <= CITY_SOCIAL_RANGE,
       atCafe: nearPlace('cafe'), helpAvailable: nearPlace('works') && inspections.length < Object.keys(WORKS_CHECKS).length };
+  }
+
+  private beginHobbyMove({ residentId, point: target, place, label, guidePoint }: HobbyDestination, at: number) {
+    const guideDestination = guidePoint && { x: guidePoint[0], z: guidePoint[2] };
+    const guideRoute = guideDestination && planCityWalk(HOBBY_GUIDE_ORIGIN, guideDestination);
+    if (guideDestination && !guideRoute) throw new SharedPilotError('UNREACHABLE', '阿榆暂时无法到达这个地点。');
+    const npcApproach = guideRoute ? { ...guideRoute, startedAt: at,
+      arrivesAt: at + Math.ceil(guideRoute.metres / SPEED * 1000) } : undefined;
+    const residentArrival = this.beginMove(residentId, randomUUID(), place, at, { x: target[0], z: target[2] }, `前往${label}`);
+    const actualPoint = toWalk(this.lastMove(residentId)!).points.at(-1)!;
+    return { arrivesAt: Math.max(residentArrival, npcApproach?.arrivesAt ?? 0), point: actualPoint, npcApproach };
   }
 
   private workplaceInput(actor: SharedPilotResidentId, at: number, life: LifeState, social: SocialState, survey: SurveyState,
@@ -1268,6 +1293,18 @@ export class SharedPilotStore {
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
         const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
+          hobby: action => {
+            if (!this.db.prepare('SELECT 1 FROM shared_pilot_profiles WHERE resident_id=?').get(actor)) {
+              throw new SharedPilotError('AUTH_REQUIRED', '请先创建自己的居民。');
+            }
+            const hobbies = life.hobbies ??= emptyHobbies();
+            if (action.action === 'startHobby') {
+              if (action.hobby === 'run' && action.site) throw new SharedPilotError('INVALID_REQUEST', '跑步使用中央广场路线。');
+              const issue = hobbyStartIssue(hobbies, actor, context.free[actor], at);
+              if (issue) throw new SharedPilotError('BUSY', issue);
+            }
+            updateHobby(hobbies, actor, action, at, destination => this.beginHobbyMove(destination, at), randomUUID);
+          },
           start: job => {
             if (job === 'cafe') return moveToCafe(actor, '前往咖啡摊上班');
             const { place, workplace } = CITY_JOBS[job];
@@ -1339,7 +1376,8 @@ export class SharedPilotStore {
       const survey = this.readSurvey();
       if (survey.requests[actor][parsed.data.requestId]) throw new SharedPilotError('CONFLICT', 'Request ID already identifies a survey action.');
       if (social.life?.receipts[actor][parsed.data.requestId]) throw new SharedPilotError('CONFLICT', '请求编号已用于另一项生活活动。');
-      if (!social.requests[actor][parsed.data.requestId] && SHARED_PILOT_RESIDENT_IDS.some(id => activeShift(social.life, id, at) || activeOuting(social.life, id, at))) {
+      if (!social.requests[actor][parsed.data.requestId] && SHARED_PILOT_RESIDENT_IDS.some(id => activeShift(social.life, id, at) || activeOuting(social.life, id, at)
+        || hobbyOccupied(social.life?.hobbies, id, at))) {
         throw new SharedPilotError('BUSY', '有居民正在上班或赴约。');
       }
       if (!social.requests[actor][parsed.data.requestId] && this.coffee.hasActiveOrder(at)) throw new SharedPilotError('BUSY', '咖啡摊有居民正在点单。');
@@ -1371,7 +1409,8 @@ export class SharedPilotStore {
       const social = this.readSocial();
       if (this.findReceipt(actor, parsed.data.requestId) || social.requests[actor][parsed.data.requestId] || social.life?.receipts[actor][parsed.data.requestId]) throw new SharedPilotError('CONFLICT', 'Request ID already identifies another city action.');
       const survey = this.readSurvey();
-      if (!survey.requests[actor][parsed.data.requestId] && SHARED_PILOT_RESIDENT_IDS.some(id => activeShift(social.life, id, at) || activeOuting(social.life, id, at))) {
+      if (!survey.requests[actor][parsed.data.requestId] && SHARED_PILOT_RESIDENT_IDS.some(id => activeShift(social.life, id, at) || activeOuting(social.life, id, at)
+        || hobbyOccupied(social.life?.hobbies, id, at))) {
         throw new SharedPilotError('BUSY', '有居民正在上班或赴约。');
       }
       if (!survey.requests[actor][parsed.data.requestId] && this.coffee.hasActiveOrder(at)) throw new SharedPilotError('BUSY', '咖啡摊有居民正在点单。');
@@ -1446,7 +1485,8 @@ export class SharedPilotStore {
         return {
           residentId: id, place, position: theatre.residents[id].status === 'seated' && theatre.residents[id].position ? theatre.residents[id].position
             : bench.visits.some(visit => visit.residentId === id && visit.stage === 'resting') ? BENCH_SEAT
-            : atDock?.point ?? atCounter?.point ?? (movement ? positionOnWalk(toWalk(movement), at) : point(place)),
+            : atDock?.point ?? atCounter?.point ?? hobbyRunPosition(social.life?.hobbies, id, at)
+              ?? (movement ? positionOnWalk(toWalk(movement), at) : point(place)),
           movement: movement ? publicMovement(movement) : null,
         };
       });
@@ -1475,6 +1515,7 @@ export class SharedPilotStore {
       const restedRecently = Boolean(recentRest && at < recentRest.endedAt + BENCH_COOLDOWN_MS);
       const engaged = Boolean(pendingWorksGoal) || meetingActive(social.meeting) || surveyActive(survey.task) || this.coffee.sipping(viewerResidentId, at)
         || activeShift(social.life, viewerResidentId, at) || activeOuting(social.life, viewerResidentId, at)
+        || hobbyOccupied(social.life?.hobbies, viewerResidentId, at)
         || [cafe.orders, fishing.visits, works.visits, bench.visits, council.visits].some(visits => visits.some(visit =>
           visit.residentId === viewerResidentId && visit.stage !== 'completed'));
       const waitingForSiteBrief = briefs.some(brief => brief.driver === 'rules' && (brief.stage === 'travelling' || brief.stage === 'deciding'));

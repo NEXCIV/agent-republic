@@ -15,6 +15,7 @@ import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
+import { chooseAutonomousHobby } from './shared-pilot-hobbies';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -211,6 +212,8 @@ export class SharedPilotRuntime {
       case 'quitJob':
       case 'socialOffer':
       case 'socialReply':
+      case 'setHobby':
+      case 'startHobby':
         return this.store.lifeAction(token, command);
       case 'resolvePlayerNote':
         return this.store.resolvePlayerNote(token, command);
@@ -388,6 +391,22 @@ export class SharedPilotRuntime {
         if (!(error instanceof SharedPilotError) || error.code !== 'CONFLICT') throw error;
       }
     }
+    let hobbyStarted = false;
+    for (const connection of this.connections) {
+      const { residentId, token } = connection;
+      if (!firstObservation.profiles.some(profile => profile.residentId === residentId) || this.modelRuns.has(residentId)
+        || this.modelProfile(residentId).mcpConnected) continue;
+      const observation = this.observeConnection(connection);
+      const command = chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime);
+      if (!command) continue;
+      try {
+        this.store.lifeAction(token, { ...command, requestId: randomUUID() });
+        hobbyStarted = true;
+      } catch (error) {
+        if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE', 'LIMIT_REACHED'].includes(error.code)) throw error;
+      }
+    }
+    if (hobbyStarted || firstObservation.life.hobbies.activities.length > 0) return;
     if (external.size === this.connections.length) {
       // With both residents externally controlled, keep settling accepted actions and deadlines.
       return;
@@ -452,9 +471,14 @@ export class SharedPilotRuntime {
         if (run) return { residentId, driver: 'MODEL' as const, status: run.view.status };
         if (!external.has(residentId)) return { residentId, driver: 'RULES' as const };
         const lastCall = this.lastExternalCallAt.get(residentId);
-        return { residentId, driver: 'EXTERNAL' as const, connected: lastCall !== undefined && serverTime - lastCall <= 120000 };
+        const connected = lastCall !== undefined && serverTime - lastCall <= 120000;
+        if (!connected && profiles.some(profile => profile.residentId === residentId)
+          && this.observeConnection(this.connections.find(connection => connection.residentId === residentId)!).lifeSelf.hobby.auto) {
+          return { residentId, driver: 'RULES' as const };
+        }
+        return { residentId, driver: 'EXTERNAL' as const, connected };
       }),
-      running: !this.failure && (this.connections.some(({ decisions }) => decisions < MAX_DECISIONS) || meetingActive(social.meeting)
+      running: !this.failure && (life.hobbies.activities.length > 0 || this.connections.some(({ decisions }) => decisions < MAX_DECISIONS) || meetingActive(social.meeting)
         || surveyActive(survey.task) || works.briefs.some(worksBriefActive) || fishing.visits.some(visit => visit.stage !== 'completed') || bench.occupied),
     };
   }

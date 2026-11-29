@@ -32,6 +32,7 @@ import { WORKS_MANAGER, WORKS_MANAGER_POSITION } from '../../lib/shared-pilot-wo
 import { ANGLER_POSITION, FISHING_LANDING_MS, PIER_ANGLER, fishingPose } from '../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../lib/shared-pilot-exploration';
 import { CITY_SOCIAL_RANGE } from '../../lib/shared-pilot-life';
+import { HOBBY_GUIDE_ORIGIN, HOBBY_GUIDE_RUN_START } from '../../lib/shared-pilot-hobby-routes';
 import { createStageInstallation } from './theatre-stage-installation';
 import { createNavigation, DESTINATION_FACING, placeAt, type AgentStart, type Connection, type EastRoutes, type Place, type ResidentId, type Visits } from './navigation';
 
@@ -53,6 +54,7 @@ type RouteData = Connection & { target: RoutePoint };
 type Patrol = ReturnType<typeof createAgentPatrol>;
 const SHARED_RESIDENTS = ['01', '02'] as const;
 type SharedResident = (typeof SHARED_RESIDENTS)[number];
+type HobbyActivity = SharedPilotView['life']['hobbies']['activities'][number];
 type ActiveAgent = {
   asset: GLTF;
   patrol: Patrol;
@@ -699,6 +701,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   let sharedReceivedAt = performance.now();
   const sharedJourneys = new Map<string, string>();
   const sharedRegions = new Set<CityRegion>();
+  let hobbyGuide: { asset: GLTF; patrol: Patrol; journey?: string } | undefined;
+  let hobbyGuideRequested = false;
   const speechCanvas = sharedMode ? document.createElement('canvas') : undefined;
   if (speechCanvas) { speechCanvas.width = 576; speechCanvas.height = 176; }
   const speechTexture = speechCanvas ? new THREE.CanvasTexture(speechCanvas) : undefined;
@@ -1195,6 +1199,55 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     }
   }
 
+  function hobbyRunAt(activity: HobbyActivity, time: number) {
+    const { arrivesAt, endsAt, runPoints } = activity;
+    if (activity.hobby !== 'run' || runPoints == null || runPoints.length < 2 || arrivesAt == null || endsAt == null || endsAt <= arrivesAt) return;
+    return { points: runPoints, duration: (endsAt - arrivesAt) / 1000,
+      progress: THREE.MathUtils.clamp((time - arrivesAt) / (endsAt - arrivesAt), 0, 1) };
+  }
+
+  function poseHobbyGuide(activity: HobbyActivity | undefined, time: number, poseDt: number) {
+    const approach = activity?.npcApproach;
+    if (!approach || !activity || activity.endsAt == null || time >= activity.endsAt) {
+      if (hobbyGuide) hobbyGuide.patrol.root.visible = false;
+      return;
+    }
+    for (const region of approach.regions) {
+      if (sharedRegions.has(region)) continue;
+      sharedRegions.add(region);
+      loadRouteRegions([region]);
+    }
+    if (!hobbyGuide) { loadHobbyGuide(); return; }
+    const { patrol } = hobbyGuide;
+    patrol.root.visible = true;
+    if (time < approach.arrivesAt && approach.metres > 0) {
+      const id = `${activity.id}:approach`;
+      const target = approach.points.at(-1)!;
+      if (hobbyGuide.journey !== id) {
+        patrol.plan(approach.points, [target[0], target[2]]);
+        hobbyGuide.journey = id;
+      }
+      patrol.observeJourney(poseDt, cityWalkTiming(approach, time).progress, Math.max(1, approach.arrivesAt - approach.startedAt) / 1000);
+      return;
+    }
+    const run = hobbyRunAt(activity, time);
+    if (run && run.progress > 0) {
+      const id = `${activity.id}:run`;
+      if (hobbyGuide.journey !== id) {
+        const [startX, startY, startZ] = run.points[0]!;
+        const points = run.points.map(([x, y, z]): CityPoint => [x + HOBBY_GUIDE_RUN_START[0] - startX,
+          y + HOBBY_GUIDE_RUN_START[1] - startY, z + HOBBY_GUIDE_RUN_START[2] - startZ]);
+        patrol.plan(points, [HOBBY_GUIDE_RUN_START[0], HOBBY_GUIDE_RUN_START[2]]);
+        hobbyGuide.journey = id;
+      }
+      patrol.observeJourney(poseDt, run.progress, run.duration);
+      return;
+    }
+    const target = approach.points.at(-1)!;
+    const facing = activity.facing ?? HOBBY_GUIDE_ORIGIN;
+    patrol.observe(poseDt, observedPosition.set(...target), observedFacing.set(...facing));
+  }
+
   function poseShared(now: number, poseDt: number) {
     const projection = sharedSnapshot;
     const elapsed = Math.max(0, now - sharedReceivedAt);
@@ -1206,6 +1259,10 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     lakeFish?.animate(serverTime, fishDt, lakeVisible);
     let catchOnLine: LakeCatch | null = null;
     const orders = projection?.cafe.orders;
+    const hobbies = projection?.life.hobbies?.activities;
+    const hobbyDt = reducedMotion.matches || elapsed > 1600 ? 0 : poseDt;
+    poseHobbyGuide(hobbies?.find(activity => activity.npc === 'guide' && activity.npcApproach &&
+      activity.endsAt != null && serverTime < activity.endsAt), serverTime, hobbyDt);
     coffeeService?.reset();
     if (cafeVendor) {
       const currentOrder = orders?.filter(order => order.counterAt != null && order.counterAt <= serverTime).at(-1);
@@ -1227,6 +1284,24 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         loadRouteRegions([region]);
       }
       if (!patrol) continue;
+      const hobby = hobbies && latestResidentActivity(hobbies, id);
+      if (hobby && hobby.arrivesAt != null && hobby.endsAt != null && serverTime >= hobby.arrivesAt && serverTime < hobby.endsAt) {
+        const run = hobbyRunAt(hobby, serverTime);
+        if (run) {
+          const key = `hobby:${hobby.id}`;
+          if (sharedJourneys.get(id) !== key) {
+            const target = run.points.at(-1)!;
+            patrol.plan(run.points, [target[0], target[2]]);
+            sharedJourneys.set(id, key);
+          }
+          patrol.observeJourney(hobbyDt, run.progress, run.duration);
+          continue;
+        }
+        if (hobby.hobby === 'photo' && hobby.point && hobby.facing) {
+          patrol.observe(hobbyDt, observedPosition.set(...hobby.point), observedFacing.set(...hobby.facing), false, 'nod');
+          continue;
+        }
+      }
       if (move && move.status === 'walking' && move.metres > 0) {
         const timing = cityWalkTiming(move, serverTime);
         const audience = projection?.theatre.residents[id];
@@ -2394,6 +2469,22 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }).catch(() => { /* The dock directory still works in 2D. */ });
   }
 
+  function loadHobbyGuide() {
+    if (hobbyGuideRequested || ended || contextLost) return;
+    hobbyGuideRequested = true;
+    loadCityAgent(SHARED_AVATARS['creator-female'].asset, 'auto').then(asset => {
+      if (ended || contextLost) { disposeModel(asset.scene); return; }
+      try {
+        const patrol = createAgentPatrol(asset, [HOBBY_GUIDE_ORIGIN, HOBBY_GUIDE_RUN_START],
+          [HOBBY_GUIDE_RUN_START[0], HOBBY_GUIDE_RUN_START[2]]);
+        patrol.root.name = '阿榆';
+        patrol.root.visible = false;
+        hobbyGuide = { asset, patrol };
+        actorLayer.add(patrol.root);
+      } catch { disposeModel(asset.scene); }
+    }).catch(() => { /* The resident's activity remains visible in the activity panel. */ });
+  }
+
   function loadRouteRegions(regions: CityRegion[]) {
     for (const region of regions) {
       if (region === 'north') loadNorth(true);
@@ -2582,6 +2673,10 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       if (pierRegular) {
         pierRegular.patrol.dispose();
         disposeModel(pierRegular.asset.scene);
+      }
+      if (hobbyGuide) {
+        hobbyGuide.patrol.dispose();
+        disposeModel(hobbyGuide.asset.scene);
       }
       if (siteHost) {
         siteHost.patrol.dispose();

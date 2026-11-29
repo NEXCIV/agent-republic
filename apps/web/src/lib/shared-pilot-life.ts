@@ -1,5 +1,6 @@
 import { SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
+import { hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyState } from './shared-pilot-hobbies';
 import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
 export const CITY_JOBS = {
@@ -30,6 +31,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('quitJob'), requestId }).strict(),
   z.object({ action: z.literal('socialOffer'), requestId, verb: verbSchema, target: targetSchema }).strict(),
   z.object({ action: z.literal('socialReply'), requestId, offerId: z.string().uuid(), decision: z.enum(['accept', 'decline']) }).strict(),
+  ...hobbyActions,
 ]);
 export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
@@ -51,6 +53,7 @@ export type LifeState = {
   contacts: Partial<Record<`${Resident}:${SocialVerb}`, number>>;
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
+  hobbies?: HobbyState;
 };
 export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean };
 export const CITY_SOCIAL_RANGE = 12;
@@ -172,7 +175,7 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
 }
 
 type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
-  help: () => void; meet: () => number; newId: () => string };
+  help: () => void; meet: () => number; newId: () => string; hobby: (action: HobbyCommand) => void };
 export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
@@ -190,6 +193,10 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
   const baseEvent = { residentId: actor, happenedAt: at };
   const peer = otherResident(actor);
   switch (action.action) {
+    case 'setHobby':
+    case 'startHobby':
+      effects.hobby(action);
+      break;
     case 'applyJob':
       if (career.jobId) throw new LifeActionError('CONFLICT', '请先辞去当前职业。');
       career.jobId = action.jobId;
@@ -288,11 +295,13 @@ export function lifeProjection(life: LifeState, at: number) {
   };
   const outing = life.offers.find(offer => offer.status === 'meeting' && offer.meetAt !== undefined);
   return { careers: { '01': career('01'), '02': career('02') }, events: life.events, workplaces: workplaceView(life.workplaces, at),
+    hobbies: hobbyProjection(life.hobbies),
     outing: outing && { participants: [outing.from, outing.to], arriveTogetherAt: outing.meetAt! - 6000, endsAt: outing.meetAt! } };
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
   return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor].experience, relationship: life.relationships[actor],
+    hobby: ownHobby(life.hobbies, actor, at, context.free[actor]),
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
 }

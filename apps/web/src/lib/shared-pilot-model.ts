@@ -199,10 +199,16 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   const own = residents.find(({ residentId }) => residentId === actor)!;
   const lastCoffee = latestResidentActivity(cafe.orders, actor);
   const canSip = own.place === 'cafe' && lastCoffee && coffeeCanSip(lastCoffee, at, own.movement?.arrivesAt);
+  const hobby = observation.lifeSelf.hobby;
+  if (hobby.activity) return [{ id: 'wait', label: '继续当前兴趣活动' }];
+  const hobbyChoices = hobby.auto ? hobby.options.filter(option => !option.reason).map(({ label, command }) => ({
+    id: `hobby:${command.hobby}:${command.site ?? 'plaza'}:${command.withNpc ? 'guide' : 'solo'}`,
+    label, command: { ...command, requestId: randomUUID() },
+  })) : [];
   const first = observation.firstExploration;
-  if (!canSip && first?.phase === 'intro') return first.destinations.map(({ place }) => ({
+  if (!canSip && first?.phase === 'intro') return [...first.destinations.map(({ place }): Choice => ({
     id: `intro:${place}`, label: `前往${CITY_PLACES[place]}`, exploration: { action: 'exploreSite', place },
-  }));
+  })), ...hobbyChoices];
   if (!canSip && first?.phase === 'onSite') return [
     { id: 'explore:ask', label: `现场问${first.site.contact}一个问题`, exploration: { action: 'exploreArrival', activity: 'ask' } },
     { id: 'explore:look', label: '看看这里正在发生什么', exploration: { action: 'exploreArrival', activity: 'look' } },
@@ -286,6 +292,7 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
     return choices;
   }
   if (moving) return choices;
+  choices.push(...hobbyChoices);
   const followUp = first?.phase === 'followUp';
   const prefix = followUp ? 'visit:' : '';
   const noticeRead = observation.council.events.some(event => event.residentId === actor);
@@ -397,7 +404,9 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
       relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text),
-      workplaces: observation.life.workplaces },
+      workplaces: observation.life.workplaces,
+      hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
+        guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
     nearby: observation.nearby,

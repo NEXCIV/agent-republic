@@ -117,6 +117,23 @@
 .lifeSocialOptions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .lifeSocialOptions button { width: 100%; white-space: normal; }
 .lifeSocialOptions small { display: block; margin-top: 4px; }
+.hobbyPanel { min-width: 0; }
+.hobbyPanel button { white-space: normal; }
+.hobbyPreferences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.hobbyPanel .hobbyPreferences button[aria-pressed="true"] { opacity: 1; background: #42391f; border-color: #d1ad57; color: #f5e5be; }
+.hobbyPanel .hobbyToggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
+.hobbyToggle span { color: var(--muted); font-size: 12px; }
+.hobbyToggle[aria-pressed="true"] span { color: #a3d9b1; }
+.hobbyActions { display: grid; gap: 8px; }
+.hobbyReply, .hobbyArchive { display: grid; gap: 8px; }
+.hobbyReply { padding: 8px 12px; border: 1px solid var(--stroke); border-radius: 5px; background: #25231e; }
+.hobbyReply strong { font-size: 13px; }
+.hobbyReply p, .hobbyBond { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.hobbyArchive h4 { margin: 0; font-size: 14px; color: #f5e5be; }
+.hobbyArchive ol { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.hobbyArchive li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 12px; border-radius: 5px; background: #25231e; }
+.hobbyArchive li strong { font-size: 13px; }
+.hobbyArchive li :is(small,time) { color: var(--muted); font-size: 12px; }
 .catchDialog {
   width: min(416px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 16px;
   color: #f5eddf; background: #181818; border: 1px solid #777054; border-radius: 12px;
