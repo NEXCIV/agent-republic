@@ -28,6 +28,7 @@ import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreConte
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
   lifeProjection, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type JobId, type LifeState } from './shared-pilot-life';
 import { HOMES, type HomeId } from './shared-pilot-housing';
+import { BREAKFAST_LABEL, stallActive } from './shared-pilot-breakfast';
 import { deliveryOpen } from './shared-pilot-supply';
 import { marketDemand, marketOccupied } from './shared-pilot-market';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
@@ -44,6 +45,10 @@ type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
+const BREAKFAST_POINTS = {
+  seller: [10.982, .185, 58.15],
+  buyer: [8.173, .18, 58.15],
+} satisfies Record<'seller' | 'buyer', CityPoint>;
 const MAX_MOVES_PER_RESIDENT = 300;
 const PUBLIC_EVENT_LIMIT = 40;
 const MAX_PLAYER_NOTES = 120;
@@ -101,7 +106,7 @@ type MovementRow = {
   arrives_at: number;
   completed_at: number | null;
 };
-type ActivityRoute = InspectionRoute & Pick<CityWalk, 'stops' | 'facing'> & { benchRest?: true; noticeRead?: true; theatreWalk?: true; supplyDelivery?: true; homeId?: HomeId };
+type ActivityRoute = InspectionRoute & Pick<CityWalk, 'stops' | 'facing'> & { benchRest?: true; noticeRead?: true; theatreWalk?: true; supplyDelivery?: true; homeId?: HomeId; breakfast?: 'seller' | 'buyer' };
 type ResidentRow = { id: SharedPilotResidentId; place: SharedPilotPlaceId };
 type MovementEventRow = {
   seq: number;
@@ -111,6 +116,7 @@ type MovementEventRow = {
   happened_at: number;
   target_place: string | null;
   home_id: HomeId | null;
+  breakfast: ActivityRoute['breakfast'] | null;
 };
 
 export type SharedPilotReceipt = {
@@ -236,8 +242,8 @@ function publicMovement(row: MovementRow): PublicMovement {
   return {
     destination: { place: row.destination }, name: walk.name, points: walk.points, regions: walk.regions, metres: walk.metres,
     startedAt: walk.startedAt, arrivesAt: walk.arrivesAt, status: row.completed_at === null ? 'walking' : 'arrived',
-    ...(route.homeId ? { locationLabel: HOMES[route.homeId].label }
-      : target && 'place' in target && target.place === 'market' ? { locationLabel: CITY_JOBS.market.workplace } : {}),
+    locationLabel: route.breakfast ? BREAKFAST_LABEL : route.homeId ? HOMES[route.homeId].label
+      : target && 'place' in target && target.place === 'market' ? CITY_JOBS.market.workplace : undefined,
   };
 }
 
@@ -883,7 +889,7 @@ export class SharedPilotStore {
 
   private beginMove(actor: SharedPilotResidentId, requestId: string, place: SharedPilotPlaceId, at: number,
     target: Parameters<typeof planCityWalk>[1], name?: string,
-    activity?: Pick<ActivityRoute, 'worksInspection' | 'worksBrief' | 'benchRest' | 'noticeRead' | 'supplyDelivery' | 'homeId'>) {
+    activity?: Pick<ActivityRoute, 'worksInspection' | 'worksBrief' | 'benchRest' | 'noticeRead' | 'supplyDelivery' | 'homeId' | 'breakfast'>) {
     const { last, count } = this.requireMovementSlot(actor, at, activity?.supplyDelivery);
     const resident = this.db.prepare('SELECT id,place FROM shared_pilot_residents WHERE id=?').get(actor) as unknown as ResidentRow;
     const route = planCityWalk(last ? positionOnWalk(toWalk(last), at) : initialPosition(actor, resident.place), target);
@@ -904,6 +910,7 @@ export class SharedPilotStore {
 
   private requireMovementSlot(actor: SharedPilotResidentId, at: number, supplyTrip = false) {
     const { life } = this.readSocial();
+    if (stallActive(life?.breakfast, at)?.seller === actor) throw new SharedPilotError('BUSY', '请先收起早餐摊。');
     if ((life?.housing?.[actor]?.rest?.endsAt ?? 0) > at) throw new SharedPilotError('BUSY', '居民正在回家或休息。');
     if (!supplyTrip && deliveryOpen(life?.supplyDeliveries?.[actor], at)) throw new SharedPilotError('BUSY', '请先完成补货委托。');
     if (marketOccupied(life?.marketVisits?.[actor], at)) throw new SharedPilotError('BUSY', '请先在市集领取补给或离开市集。');
@@ -1396,7 +1403,7 @@ export class SharedPilotStore {
       if ((booked && isLegacyResident(actor)) || last?.completed_at === null || activeShift(social.life, actor, at) || activeOuting(social.life, actor, at)
         || hobbyOccupied(social.life?.hobbies, actor, at) || (social.life?.routines?.[actor]?.restUntil ?? 0) > at
         || marketOccupied(social.life?.marketVisits?.[actor], at) || deliveryOpen(social.life?.supplyDeliveries?.[actor], at)
-        || (social.life?.housing?.[actor]?.rest?.endsAt ?? 0) > at
+        || (social.life?.housing?.[actor]?.rest?.endsAt ?? 0) > at || stallActive(social.life?.breakfast, at)?.seller === actor
         || this.coffee.active(actor, at) || this.coffee.sipping(actor, at) || this.fishing.active(at, actor)
         || this.claimedWorksGoal(actor) || inspections.some(visit => visit.residentId === actor)) return false;
       if (!last) return true;
@@ -1415,6 +1422,12 @@ export class SharedPilotStore {
     return {
       homeDistance: (who: SharedPilotResidentId, home: HomeId) => localDistance(positions.get(who)!, homeArrivalPoint(home, who)),
       commute: homeCommute,
+      stallDistance: (who: SharedPilotResidentId) => localDistance(positions.get(who)!, BREAKFAST_POINTS.buyer),
+      stallVisitArrival: (who: SharedPilotResidentId) => {
+        const move = this.lastMove(who);
+        return move && move.completed_at === null && (JSON.parse(move.route_json) as ActivityRoute).breakfast === 'buyer'
+          ? move.arrives_at : undefined;
+      },
       marketDistance: (who: SharedPilotResidentId) => marketPoint ? localDistance(positions.get(who)!, marketPoint) : Infinity,
       completedTrip: (who: SharedPilotResidentId, tripId: string) => (this.completedTripAt(who, tripId) ?? Infinity) <= at,
       free: Object.fromEntries(residents.map(row => [row.residentId, free(row.residentId)])),
@@ -1479,7 +1492,9 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const survey = this.readSurvey();
       const request = parsed.data;
-      if (request.action === 'setRoutine' && !profileResidents) throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主日程。');
+      if ((request.action === 'setRoutine' || request.action === 'setStallAuto') && !profileResidents) {
+        throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主安排。');
+      }
       if (this.findReceipt(actor, request.requestId) || social.requests[actor]?.[request.requestId] || survey.requests[actor]?.[request.requestId]) {
         throw new SharedPilotError('CONFLICT', '请求编号已用于另一项城市活动。');
       }
@@ -1493,6 +1508,13 @@ export class SharedPilotStore {
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
         const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
+          stallTrip: side => {
+            const [x, , z] = BREAKFAST_POINTS[side];
+            const tripId = randomUUID();
+            const arrivesAt = this.beginMove(actor, tripId, 'cafe', at, { x, z },
+              side === 'seller' ? '前往早餐摊营业' : '去早餐摊买面包', { breakfast: side });
+            return { tripId, arrivesAt };
+          },
           homeTrip: (homeId, label) => {
             const [x, , z] = homeArrivalPoint(homeId, actor);
             const tripId = randomUUID();
@@ -1713,11 +1735,12 @@ export class SharedPilotStore {
         };
       });
       const events = (this.db.prepare(`SELECT e.seq, m.resident_id, m.destination, e.kind, e.happened_at,
-          json_extract(m.route_json,'$.destination.place') AS target_place, json_extract(m.route_json,'$.homeId') AS home_id
+          json_extract(m.route_json,'$.destination.place') AS target_place, json_extract(m.route_json,'$.homeId') AS home_id,
+          json_extract(m.route_json,'$.breakfast') AS breakfast
         FROM shared_pilot_events e JOIN shared_pilot_moves m ON m.seq=e.movement_seq ORDER BY e.seq DESC LIMIT ?`)
         .all(PUBLIC_EVENT_LIMIT) as unknown as MovementEventRow[]).reverse().map((event) => ({
           id: String(event.seq), residentId: event.resident_id, place: event.destination, kind: event.kind, happenedAt: event.happened_at,
-          locationLabel: event.home_id ? HOMES[event.home_id].label
+          locationLabel: event.breakfast ? BREAKFAST_LABEL : event.home_id ? HOMES[event.home_id].label
             : event.target_place === 'market' ? CITY_JOBS.market.workplace : undefined,
           provenance: SHARED_PILOT_PROVENANCE,
         }));

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
 import { RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
@@ -226,9 +227,88 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   </section>;
 }
 
-export function MarketPanel({ own, at, connected, state, orders }: {
+function BreakfastStall({ own, active, names, at, connected }: {
+  own?: OwnLifeView; active: SharedPilotView['life']['breakfastStall']; names: Record<string, string>; at: number; connected: boolean;
+}) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const [quantity, setQuantity] = useState(3);
+  const [price, setPrice] = useState(3);
+  const [minutes, setMinutes] = useState<1 | 2>(2);
+  const [draft, setDraft] = useState<{ id: string; price: number }>();
+  const stall = own?.stall;
+  const batch = Math.min(quantity, stall?.maxBatch ?? 0);
+  const changedPrice = active && draft?.id === active.id ? draft.price : active?.price ?? 3;
+  const order = stall?.order;
+
+  return <section className={styles.lifeCard} aria-label="早餐摊">
+    <strong>早餐摊</strong>
+    {active ? <>
+      <p role="status">{names[active.seller] ?? active.seller} · {active.status === 'travelling' ? '正前往摊位' : '营业中'}</p>
+      <small role="status">早餐面包 {active.stock} 份 · 每份 {active.price} 张生活券</small>
+      {active.status === 'open' && <small>距收摊 {Math.ceil(Math.max(0, active.closesAt - at) / 1000)} 秒</small>}
+      {stall?.isSeller && <>
+        <div className={styles.stallFields}>
+          <label>调整售价<select aria-label="调整售价" value={changedPrice} onChange={event => setDraft({ id: active.id, price: Number(event.target.value) })}>
+            {BREAKFAST_PRICES.map(value => <option key={value} value={value}>{value} 张</option>)}
+          </select></label>
+        </div>
+        <div className={styles.lifeButtons}>
+          <button type="button" disabled={locked || changedPrice === active.price} onClick={() =>
+            void submit({ action: 'priceStall', stallId: active.id, revision: active.revision, price: changedPrice }, '摊位已更新售价。')}>更新售价</button>
+          <button type="button" disabled={locked} onClick={() =>
+            void submit({ action: 'closeStall', stallId: active.id, revision: active.revision }, '已收摊，账目已结算。')}>收摊并结算</button>
+        </div>
+      </>}
+      {stall?.visitArrival && <small role="status">正前往早餐摊</small>}
+      {stall && !stall.isSeller && active.status === 'open' && active.stock > 0 && !stall.visitArrival &&
+        (!stall.budgetFits || !stall.needsFood) && <small>{!stall.budgetFits ? '生活券不足' : '精力已满'}</small>}
+      {order && <div className={styles.lifeButtons}><button type="button" disabled={locked} onClick={() =>
+        void submit(order, order.action === 'buyStall' ? '已购买早餐面包。' : '已出发去早餐摊。')}>
+        {order.action === 'buyStall' ? '购买早餐面包 · ' + active.price + ' 张' : '前往早餐摊'}
+      </button></div>}
+    </> : <p>摊位空闲</p>}
+    {stall?.purchase && <small>最近购买 · 支出 {stall.purchase.paid} 张 · 精力恢复 {stall.purchase.recovered}</small>}
+    {stall?.report && <div className={styles.lifeCard} role="region" aria-label="上次摆摊账目">
+      <strong>上次摆摊账目</strong>
+      <small>卖出 {stall.report.sold} / {stall.report.quantity} 份 · 剩余 {stall.report.leftover} 份</small>
+      <small>进货 {stall.report.cost} 张 · 营收 {stall.report.revenue} 张</small>
+      <p>{stall.report.balance === 0 ? '收支相抵' : (stall.report.balance > 0 ? '赚了 ' : '亏了 ') + Math.abs(stall.report.balance) + ' 张生活券'}</p>
+    </div>}
+    {stall && (!active || stall.isSeller) && <details>
+      <summary>摆摊设置</summary>
+      <div className={styles.stallSettings}>
+        <div className={styles.lifeButtons}><button type="button" disabled={locked} aria-pressed={stall.auto} onClick={() =>
+          void submit({ action: 'setStallAuto', enabled: !stall.auto }, stall.auto ? '已关闭自主摆摊。' : '已允许自主摆摊。')}>自主摆摊</button></div>
+        <small>{stall.auto && !own?.routine.enabled ? '同时开启居民的自主日程后，规则 Agent 会安排摆摊。'
+          : 'Agent 会参考上场销量决定下一次进货。'}</small>
+        {!active && (stall.startIssue ? <small>{stall.startIssue}</small> : <form className={styles.stallSettings} onSubmit={event => {
+          event.preventDefault();
+          void submit({ action: 'openStall', quantity: batch, price, minutes }, '已进货，正前往早餐摊。');
+        }}>
+          <div className={styles.stallFields}>
+            <label>进货数量<select aria-label="进货数量" value={batch} onChange={event => setQuantity(Number(event.target.value))}>
+              {Array.from({ length: stall.maxBatch }, (_, index) => index + 1).map(value => <option key={value} value={value}>{value} 份</option>)}
+            </select></label>
+            <label>售价<select aria-label="售价" value={price} onChange={event => setPrice(Number(event.target.value))}>
+              {BREAKFAST_PRICES.map(value => <option key={value} value={value}>{value} 张</option>)}
+            </select></label>
+            <label>营业时长<select aria-label="营业时长" value={minutes} onChange={event => setMinutes(event.target.value === '1' ? 1 : 2)}>
+              {BREAKFAST_MINUTES.map(value => <option key={value} value={value}>{value} 分钟</option>)}
+            </select></label>
+          </div>
+          <small>向后仓支付 {batch * BREAKFAST_UNIT_COST} 张生活券。收摊按整批进货结算。</small>
+          <div className={styles.lifeButtons}><button type="submit" disabled={locked}>进货并开摊</button></div>
+        </form>)}
+      </div>
+    </details>}
+    {feedback}
+  </section>;
+}
+
+export function MarketPanel({ own, at, connected, state, orders, stall, names }: {
   own?: OwnLifeView; at: number; connected: boolean; state: SharedPilotView['life']['workplaces'];
   orders: SharedPilotView['life']['supplyOrders'];
+  stall: SharedPilotView['life']['breakfastStall']; names: Record<string, string>;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const market = own?.market;
@@ -242,6 +322,7 @@ export function MarketPanel({ own, at, connected, state, orders }: {
   return <section className={styles.lifeCard} aria-label="市集补给">
     <strong>市集补给</strong>
     {own && <p>余额 <strong>{own.budget.balance} 张生活券</strong></p>}
+    <BreakfastStall own={own} active={stall} names={names} at={at} connected={connected} />
     <ul className={styles.marketShelves} aria-label="货架库存">
       {state.market.map(item => <li key={item.id}>
         <span>{item.label}{item.price !== undefined && <small> · {item.price} 张生活券</small>}</span>

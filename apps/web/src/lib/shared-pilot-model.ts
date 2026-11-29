@@ -18,6 +18,7 @@ import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles'
 import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
+import { BREAKFAST_MINUTES, BREAKFAST_PRICES } from './shared-pilot-breakfast';
 import { MARKET_ITEMS } from './shared-pilot-workplaces';
 import { CITY_SOCIAL, type LifeAction } from './shared-pilot-life';
 import { workTaskId } from './shared-pilot-workplaces';
@@ -369,6 +370,21 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
 }
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
+  const stall = observation.lifeSelf.stall;
+  if (stall?.isSeller && stall.active) {
+    const { id: stallId, revision, price, status } = stall.active;
+    if (status === 'travelling') return [{ id: 'wait', label: '继续走到早餐摊' }];
+    return [
+      { id: 'wait', label: '继续经营早餐摊' },
+      { id: 'stall:close', label: '收起早餐摊并结算',
+        command: { action: 'closeStall', stallId, revision, requestId: randomUUID() } },
+      ...BREAKFAST_PRICES.filter(next => Math.abs(next - price) === 1).map(next => ({
+        id: 'stall:price:' + next, label: '将面包调整为 ' + next + ' 张生活券',
+        command: { action: 'priceStall' as const, stallId, revision, price: next, requestId: randomUUID() },
+      })),
+    ];
+  }
+  if (stall?.visitArrival) return [{ id: 'wait', label: '继续走到早餐摊' }];
   const delivery = observation.lifeSelf.delivery;
   const deliveryChoices: Choice[] = (delivery?.options ?? []).map(option => {
     const command = option.command;
@@ -391,6 +407,17 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
   for (const { label, command } of housing?.options ?? []) {
     const id = command.action === 'rentHome' ? 'home:rent:' + command.homeId : 'home:rest';
     choices.push({ id, label, command: { ...command, requestId: randomUUID() } });
+  }
+  if (stall?.order && stall.active) {
+    choices.push({ id: 'stall:' + stall.order.action, label: (stall.order.action === 'buyStall' ? '买一份早餐面包' : '去早餐摊买面包')
+      + ' · ' + stall.active.price + ' 张生活券', command: { ...stall.order, requestId: randomUUID() } });
+  }
+  if (stall?.autonomousOpening) {
+    for (const minutes of BREAKFAST_MINUTES) {
+      const command = { ...stall.autonomousOpening, minutes, requestId: randomUUID() };
+      const { quantity, price } = command;
+      choices.push({ id: 'stall:open:' + minutes, label: '进货 ' + quantity + ' 份面包，售价 ' + price + ' 张，摆摊 ' + minutes + ' 分钟', command });
+    }
   }
   if (market?.canVisit && (observation.lifeSelf.routine?.energy ?? 100) <= 60) {
     for (const item of market.affordableFoods) {
@@ -485,6 +512,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       conversations: observation.lifeSelf.conversations.slice(-12), plans: observation.lifeSelf.plans.slice(-8),
       housing: observation.lifeSelf.housing,
       market: observation.lifeSelf.market,
+      breakfastStall: observation.lifeSelf.stall,
       shelves: observation.life.workplaces.market,
       supplyDelivery: observation.lifeSelf.delivery,
       lifeTickets: observation.lifeSelf.budget?.balance,
@@ -517,6 +545,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
       'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
       'Housing has a paid lease period. Compare the rent, your budget and estimated work commute. At home, rest after travelling there. Keep at least enough tickets for basic needs when possible.',
+      'At a breakfast stall, buy only if you need food and the price is worth it. As the seller, compare sales, remaining stock, price and your last report when deciding whether to change the price, stay open or close.',
       'A market supply delivery earns life tickets when the crate arrives. An accepted delivery requires visiting the pier, then choosing to load before the final leg. Use the offered choices.',
       'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. If you cannot afford food, rest for free. A serving restores energy.',
       'Consider your current energy before choosing a shift or an outing. A completed shift or run spends energy. Use the rest choice when you want to recover.',
