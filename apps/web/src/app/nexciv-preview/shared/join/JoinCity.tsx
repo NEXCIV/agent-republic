@@ -1,12 +1,12 @@
 'use client';
 
-import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
 import { HOBBY_SOCIAL_STYLES, SHARED_AVATARS, SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, type HobbySocialStyle, type SharedPilotAvatar, type SharedPilotProfileView } from '@/lib/shared-pilot-profiles';
 import type { ModelRunView } from '@/lib/shared-pilot-model';
 import { AvatarPreview } from './AvatarPreview';
+import { ResidentPortrait } from '../ResidentPortrait';
 import { EntryCameraContext } from '../entry-camera';
 import styles from './join.module.css';
 
@@ -232,7 +232,7 @@ export function JoinCity() {
         <div>
           {appearances.map(([id, preset]) => <label className={styles.appearance} key={id}>
             <input type="radio" name="avatar" value={id} checked={avatar === id} onChange={() => setAvatar(id)} />
-            <Image src={preset.portrait} alt="" width={44} height={44} />
+            <ResidentPortrait avatar={id} size={44} />
             <span>{preset.label}</span>
           </label>)}
         </div>
@@ -255,7 +255,7 @@ export function JoinCity() {
     </form>}
     {profile && appearance && <div className={styles.form}>
       <div className={styles.profile}>
-        <Image src={appearance.portrait} alt="" width={64} height={64} />
+        <ResidentPortrait avatar={profile.avatar} size={64} />
         <div><strong>{profile.name}</strong><span>{profile.residentId} 号居民 · {appearance.label}外观</span></div>
         <Link className={styles.back} href={city} onNavigate={() => prepareEntry(profile)}>进入城市</Link>
       </div>

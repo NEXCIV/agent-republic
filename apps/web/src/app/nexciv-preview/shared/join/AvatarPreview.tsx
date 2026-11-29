@@ -1,15 +1,15 @@
 'use client';
 
-import Image from 'next/image';
 import { useEffect, useRef, useState } from 'react';
 import { SHARED_AVATARS, type SharedPilotAvatar } from '@/lib/shared-pilot-profiles';
 import type { createAvatarTurntable } from './avatar-turntable';
+import { ResidentPortrait } from '../ResidentPortrait';
 import styles from './join.module.css';
 
 type Turntable = ReturnType<typeof createAvatarTurntable>;
 
 export function AvatarPreview({ avatar }: { avatar: SharedPilotAvatar }) {
-  const { label, asset, portrait } = SHARED_AVATARS[avatar];
+  const { label, asset } = SHARED_AVATARS[avatar];
   const host = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number } | null>(null);
   const [turntable, setTurntable] = useState<Turntable | null>(null);
@@ -83,7 +83,7 @@ export function AvatarPreview({ avatar }: { avatar: SharedPilotAvatar }) {
         onLostPointerCapture={() => { drag.current = null; }}
       />
       {!ready && <div className={styles.previewPlaceholder}>
-        <Image src={portrait} alt={`${label}正面头像`} width={128} height={128} />
+        <ResidentPortrait avatar={avatar} size={128} alt={`${label}正面头像`} />
         <p role="status">{failed ? '3D 预览暂不可用' : '正在加载 3D 外观…'}</p>
       </div>}
     </div>

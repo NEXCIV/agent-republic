@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteNavigation';
@@ -9,7 +8,7 @@ import { CITY_PREVIEW, JOIN_CITY, SHARED_CITY } from '@/lib/site-routes';
 import { SHARED_PILOT_MAX_TURNS } from '@agent-republic/domain';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import type { ModelRunView } from '../../../lib/shared-pilot-model';
-import { latestResidentActivity, SHARED_AVATARS, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
+import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { createWalk, type AgentReport, type DistrictStatus, type WalkController, type WalkSelection } from '../walk';
 import { CityExplorer } from '../CityExplorer';
@@ -31,6 +30,7 @@ import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
+import { ResidentPortrait } from './ResidentPortrait';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
@@ -343,7 +343,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const engine = snapshot?.engines.find(({ residentId }) => residentId === id);
           const modelRun = id === ownResident ? snapshot?.ownModelRun : undefined;
           const profile = snapshot?.profiles.find(({ residentId }) => residentId === id);
-          const portrait = SHARED_AVATARS[profile?.avatar ?? (id === '02' ? 'builder' : 'citizen')].portrait;
+          const avatar = profile?.avatar ?? (id === '02' ? 'builder' : 'citizen');
           const explorationLine = exploration.filter(line => line.residentId === id
             && (snapshot?.serverTime ?? 0) - line.happenedAt < EXPLORATION_LINE_MS).at(-1);
           const resident = snapshot?.residents.find(({ residentId }) => residentId === id);
@@ -362,7 +362,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const inspection = task?.status === 'surveying' ? task.inspections[id] : undefined;
           const waitingSurvey = task?.status === 'accepted' && survey?.arrived.includes(id);
           return <article key={id} className={styles.resident} data-resident={id}>
-            <div className={styles.residentIdentity}><span className={styles.portrait}><Image src={portrait} alt="" width={80} height={80} /></span>
+            <div className={styles.residentIdentity}><span className={styles.portrait}><ResidentPortrait avatar={avatar} size={80} /></span>
               <div className={styles.identityText}><b><span className={styles.residentNumber}>{id}</span>{profile?.name ?? names[id]}</b><small>{engine?.driver === 'MODEL'
               ? ({ starting: '模型 Agent 正在启动', running: '模型 Agent 自主运行中', paused: '模型 Agent 已暂停', finished: '模型 Agent 本轮结束', error: '模型 Agent 运行失败' })[engine.status]
               : engine?.driver === 'EXTERNAL' ? (engine.connected ? '外接 Agent 最近活跃' : '等待 Agent 接入')
