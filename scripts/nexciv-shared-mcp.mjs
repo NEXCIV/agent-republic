@@ -33,7 +33,7 @@ const noteActivities = [
     outing: z.enum(['plaza-photo','cafe-photo','pier-photo','plaza-run','shore-run']) }),
   z.strictObject({ ...hobbyTicket, action: z.literal('replyHobby'), decision: z.enum(['accept','later','decline']) }),
   z.strictObject({ ...hobbyTicket, action: z.literal('attendHobby') }),
-  z.strictObject({ requestId, action: z.literal('moveTo'), destination: z.strictObject({ place: z.enum(['cafe', 'plaza', 'governance', 'works', 'pier', 'forum']) }) }),
+  z.strictObject({ requestId, action: z.literal('moveTo'), destination: z.strictObject({ place: z.enum(['cafe', 'plaza', 'governance', 'works', 'pier', 'forum', 'residence']) }) }),
   z.strictObject({ requestId, action: z.literal('invite'), target: z.enum(['01', '02']), venue: z.literal('cafe') }),
   z.strictObject({ requestId, action: z.literal('orderCoffee'), drink: z.enum(['flat-white', 'americano']) }),
   z.strictObject({ requestId, action: z.literal('inspectWorks'), checkId: z.enum(['entrance-path', 'pedestrian-passage']) }),
@@ -42,6 +42,8 @@ const noteActivities = [
 ];
 const action = z.union([
   ...noteActivities,
+  z.strictObject({ requestId, action: z.literal('rentHome'), homeId: z.enum(['garden', 'north']) }),
+  z.strictObject({ requestId, action: z.literal('restAtHome') }),
   z.strictObject({ requestId, action: z.literal('acceptSupplyDelivery'), item: z.enum(['bread', 'fruit']) }),
   z.strictObject({ requestId, action: z.enum(['loadSupplyDelivery', 'cancelSupplyDelivery']), deliveryId: z.uuidv4() }),
   z.strictObject({ requestId, action: z.literal('goToMarket'), item: z.enum(['bread', 'fruit']) }),
@@ -49,7 +51,7 @@ const action = z.union([
     visitId: z.uuidv4(), revision: z.number().int().positive() }),
   z.strictObject({ requestId, action: z.literal('peerTalk'), target: z.string().regex(/^(?:01|02|P(?:[3-9]|[12][0-9]|30))$/),
     text: z.string().trim().min(1).max(120), replyTo: z.uuidv4().optional(),
-    planPlace: z.enum(['cafe','plaza','governance','works','pier','forum']).optional(),
+    planPlace: z.enum(['cafe','plaza','governance','works','pier','forum','residence']).optional(),
     planDecision: z.enum(['accept','decline']).optional() }),
   z.strictObject({ requestId, action: z.literal('applyJob'), jobId: z.enum(['cafe', 'works', 'market', 'pier', 'theatre']) }),
   z.strictObject({ requestId, action: z.enum(['startShift', 'takeJobLeave', 'quitJob']) }),
@@ -101,7 +103,7 @@ const resolution = z.union([
 serveStdio(() => {
   const server = new McpServer({ name: 'nexciv-shared', version: '0.9.0' });
   server.registerTool('observe_shared_city', {
-    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.dialogueActions 列出附近可当面交谈的玩家居民及回复所需的 replyTo；peerTalk 发送自己的 text，可附 planPlace 发起邀约或用 planDecision 回应。lifeSelf.conversations 和 plans 只对当事人可见。lifeSelf.socialActions 含可选对象 target，lifeSelf.relationships 和 inbox 提供私人关系及收到的邀约。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作及兴趣动作，可把 command 交给 act_in_shared_city。lifeSelf.hobbyMeetups 提供你遇到的玩家居民、可执行的 options[].command、你们的约定和对同伴的记忆。双方各自回应和出发，到齐后共同活动。life.workplaces.market 显示价格、库存和实际等候人数，lifeSelf.budget.balance 是自己的生活券。用 goToMarket 前往市集，按 lifeSelf.market.choices 的命令购买、改买、等候或离开。lifeSelf.delivery.options 提供接补货委托、码头提货和放弃委托的操作。货物实际抵达市集后发放报酬。lifeSelf.routine 提供自己的精力、近期安排和记录。空闲且精力未满时可以 restHere。theatre 提供场次及可选动作。',
+    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.dialogueActions 列出附近可当面交谈的玩家居民及回复所需的 replyTo；peerTalk 发送自己的 text，可附 planPlace 发起邀约或用 planDecision 回应。lifeSelf.conversations 和 plans 只对当事人可见。lifeSelf.socialActions 含可选对象 target，lifeSelf.relationships 和 inbox 提供私人关系及收到的邀约。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作及兴趣动作，可把 command 交给 act_in_shared_city。lifeSelf.hobbyMeetups 提供你遇到的玩家居民、可执行的 options[].command、你们的约定和对同伴的记忆。双方各自回应和出发，到齐后共同活动。life.workplaces.market 显示价格、库存和实际等候人数，lifeSelf.budget.balance 是自己的生活券。用 goToMarket 前往市集，按 lifeSelf.market.choices 的命令购买、改买、等候或离开。lifeSelf.housing 提供本人住址、租期、房租和单程通勤时间，housing.options 列出可选租住、搬家或回家休息。lifeSelf.delivery.options 提供接补货委托、码头提货和放弃委托的操作。货物实际抵达市集后发放报酬。lifeSelf.routine 提供自己的精力、近期安排和记录。空闲且精力未满时可以 restHere。theatre 提供场次及可选动作。',
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {

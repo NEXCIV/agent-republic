@@ -24,6 +24,7 @@ function surveyed(points: number[][]): CityPoint[] {
 }
 
 const marketPoints = surveyed(market.points);
+const residentialPoints = surveyed(residential.points);
 const segments: Segment[] = [];
 function add(points: CityPoint[], region?: CityRegion) {
   for (let i = 1; i < points.length; i++) {
@@ -47,7 +48,7 @@ add([surveyed(shore.points).at(-1)!, FISHING_SPOT], 'shore');
 // The second waiting lane follows the surveyed alternate track on the same dock.
 add([[71, 0.09, -188], [71.85, 0.09, -188], [71.85, 0.09, -190], FISHING_SPOT], 'shore');
 add(surveyed(research.points), 'research');
-add(surveyed(residential.points), 'residential');
+add(residentialPoints, 'residential');
 
 const locations = {
   cafe: CAFE_COUNTER,
@@ -59,7 +60,7 @@ const locations = {
   forum: surveyed(west.points).at(-1)!,
   pier: surveyed(shore.points).at(-1)!,
   center: surveyed(research.points).at(-1)!,
-  residence: surveyed(residential.points).at(-1)!,
+  residence: residentialPoints.at(-1)!,
 } satisfies Record<keyof typeof CITY_PLACES, CityPoint>;
 
 const points = segments.flatMap(({ from, to }) => [from, to]);
@@ -79,6 +80,12 @@ export const CITY_MAP = {
 // Spawn and queue additional residents on the same surveyed paths used by movement.
 export function sharedArrivalPoint(number: number) {
   return pointAlongPath(marketPoints, (number - 2) * .95);
+}
+
+const residentialApproach = residentialPoints.slice().reverse();
+
+export function residentialArrivalPoint(offset: number) {
+  return pointAlongPath(residentialApproach, offset);
 }
 
 // Allocate standing room on the surveyed boardwalk, within sight of the pier.

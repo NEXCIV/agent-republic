@@ -17,7 +17,7 @@ export function isLegacyResident(id: SharedPilotResidentId): id is SharedPilotLe
   return id === '01' || id === '02';
 }
 
-export const SHARED_PILOT_PLACE_IDS = ['cafe', 'plaza', 'governance', 'works', 'pier', 'forum'] as const;
+export const SHARED_PILOT_PLACE_IDS = ['cafe', 'plaza', 'governance', 'works', 'pier', 'forum', 'residence'] as const;
 export type SharedPilotPlaceId = (typeof SHARED_PILOT_PLACE_IDS)[number];
 
 /** Label pilot simulation output; use a separate DEMO label as well. */

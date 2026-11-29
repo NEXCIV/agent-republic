@@ -25,7 +25,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, MarketPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, HousingPanel, MarketPanel, ResidentSocialPanel, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
@@ -49,7 +49,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const [message, setMessage] = useState('');
   const [view, setView] = useState<CameraView>('overview');
   const [entryProfile, setEntryProfile] = useState<SharedPilotProfile | null>(null);
-  const [panel, setPanel] = useState<'directory' | 'activity' | 'hobbies' | null>(null);
+  const [panel, setPanel] = useState<'directory' | 'activity' | 'hobbies' | 'housing' | null>(null);
   const [selection, setSelection] = useState<WalkSelection | null>(null);
   const [focusedBuilding, setFocusedBuilding] = useState<string | null>(null);
   const explorerHeading = useRef<HTMLHeadingElement>(null);
@@ -299,6 +299,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : notice?.stage === 'travelling' ? '前往议会公告栏'
               : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
+              : snapshot?.life.homeResting.includes(id) ? '在家休息'
               : snapshot?.life.resting.includes(id) ? '正在休息'
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
               : rest?.stage === 'travelling' ? '前往咖啡街长椅'
@@ -313,14 +314,19 @@ export function SharedCity({ children }: { children: ReactNode }) {
             {resident && <small className={styles.position}>X {resident.position[0].toFixed(1)} · Z {resident.position[2].toFixed(1)}</small>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
             {id === ownResident && <>
-              <div className={styles.cameraActions}><button type="button" onClick={() => inspect({ kind: 'resident', id })}>
+              <div className={styles.cameraActions + ' ' + styles.lifeShortcuts}><button type="button" onClick={() => inspect({ kind: 'resident', id })}>
                 {career?.jobId ? CITY_JOBS[career.jobId].title : '查看招聘'}
               </button><button type="button" aria-controls="shared-city-hobbies" aria-expanded={panel === 'hobbies'} onClick={() => {
                 setPanel(panel === 'hobbies' ? null : 'hobbies');
                 setSelection(null);
                 world.current?.select(null);
               }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button>
-              <button type="button" onClick={() => inspect({ kind: 'building', id: 'market' })}>市集补给</button></div>
+              <button type="button" onClick={() => inspect({ kind: 'building', id: 'market' })}>市集补给</button>
+              {lifeProps && <button type="button" aria-controls="shared-city-housing" aria-expanded={panel === 'housing'} onClick={() => {
+                setPanel(panel === 'housing' ? null : 'housing');
+                setSelection(null);
+                world.current?.select(null);
+              }}>我的住处</button>}</div>
               {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
                 <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
               {lifeProps && profile && <RoutinePanel {...lifeProps} residentKey={[id,profile.name,profile.avatar].join(':')}
@@ -378,6 +384,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
       {lifeProps && ownResident && <aside id="shared-city-hobbies" className={styles.journal} hidden={panel !== 'hobbies'}>
         <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />
+      </aside>}
+      {lifeProps && ownResident && <aside id="shared-city-housing" className={styles.journal} hidden={panel !== 'housing'}>
+        <HousingPanel {...lifeProps} />
       </aside>}
       {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}
       <aside id="shared-city-activity" className={styles.journal} aria-label="实时城市动态" hidden={panel !== 'activity'}>

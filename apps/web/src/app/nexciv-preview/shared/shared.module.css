@@ -33,6 +33,7 @@
 .ownResident { margin-inline-start: 6px; color: #f2d28a; font-size: 11px; font-weight: 500; }
 .cameraActions { display: flex; gap: 6px; }
 .cameraActions button { flex: 1; padding-inline: 6px; }
+.lifeShortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cameraHelp { margin: 9px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .alert { color: #ffc59b; font-size: 12px; line-height: 1.5; }
 .alert a { color: #ffe09a; text-decoration: underline; }
@@ -56,7 +57,7 @@
 .meeting blockquote[data-speaker="02"] b { color: #79bab7; }
 .meeting p.memory { color: #a3d9b1; margin: 7px 0; }
 .journal ol { list-style: none; padding: 0; margin: 10px 0; max-height: 195px; overflow-y: auto; }
-.journal li { display: grid; grid-template-columns: 7px 1fr auto; gap: 9px; align-items: center; margin: 0; padding: 7px 0; border-bottom: 1px solid #393b3d; font-size: 12px; }
+.journal ol > li { display: grid; grid-template-columns: 7px 1fr auto; gap: 9px; align-items: center; margin: 0; padding: 7px 0; border-bottom: 1px solid #393b3d; font-size: 12px; }
 .journal li i { width: 6px; height: 6px; background: #efbd55; border-radius: 50%; }
 .journal li i[data-resident="02"] { background: #79bab7; }
 .journal time { font-size: 11px; color: #c5bba6; font-variant-numeric: tabular-nums; }
@@ -113,6 +114,7 @@
 .lifeCard p,.lifeMeta { margin: 0; font-size: 14px; line-height: 20px; text-wrap: pretty; }
 .lifeCard small,.lifeSocialOptions small { color: var(--muted); font-size: 12px; line-height: 16px; }
 .lifeCard progress { width: 100%; height: 8px; accent-color: #eac451; }
+.journal .housingList { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
 .lifeButtons { display: flex; flex-wrap: wrap; gap: 8px; }
 .lifeSocialOptions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .lifeSocialOptions button { width: 100%; white-space: normal; }

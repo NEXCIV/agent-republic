@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
@@ -127,6 +128,45 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules }: Lif
       <button type="button" onClick={away.markRead}>标记已读</button>
     </div>}
     {recent.length > 0 && <details><summary>最近日程</summary><RoutineEntries entries={recent} /></details>}
+  </section>;
+}
+
+export function HousingPanel({ own, at, connected }: LifeProps) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const { lease, rest, homes, options } = own.housing;
+  const current = homes.find(home => home.current);
+  const restOption = options.find(option => option.command.action === 'restAtHome');
+  const remaining = lease ? Math.ceil((lease.paidThrough - at) / 1000) : 0;
+
+  return <section aria-labelledby="housing-title">
+    <div className={styles.panelHead}>
+      <h2 id="housing-title">我的住处</h2>
+      <small>生活券 {own.budget.balance} 张</small>
+    </div>
+    {current ? <p>现住 {current.label} · 剩 {Math.floor(remaining / 60)} 分 {remaining % 60} 秒</p>
+      : <p>选一处住址租住。上班路程按实际步行路线估算。</p>}
+    {rest && <p role="status">{at < rest.arrivesAt ? '正在回家' : '在家休息'} · 精力将在休息结束后恢复</p>}
+    {restOption && <div className={styles.cameraActions}>
+      <button type="button" disabled={locked} onClick={() => void submit(restOption.command, '已安排回家休息。')}>{restOption.label}</button>
+    </div>}
+    <ul className={styles.housingList}>
+      {homes.map(home => {
+        const option = options.find(item => item.command.action === 'rentHome' && item.command.homeId === home.id);
+        return <li key={home.id} className={styles.lifeCard}>
+          <div className={styles.panelHead}><strong>{home.label}</strong>{home.current && <small>现住</small>}</div>
+          <small>房租 {home.rent} 张 / {RENT_PERIOD_MS / 60_000} 分钟{home.commuteSeconds === undefined
+            ? ' · 入职后可比较通勤' : ' · 单程步行约 ' + home.commuteSeconds + ' 秒'}</small>
+          {home.reason && <small>{home.reason}</small>}
+          {option && <div className={styles.cameraActions}>
+            <button type="button" disabled={locked} onClick={() => void submit(option.command, '已确认租住' + home.label + '。')}>
+              {option.label}
+            </button>
+          </div>}
+        </li>;
+      })}
+    </ul>
+    {lease && <p>租期最后一分钟可续租。搬家会结束当前租约。</p>}
+    {feedback}
   </section>;
 }
 

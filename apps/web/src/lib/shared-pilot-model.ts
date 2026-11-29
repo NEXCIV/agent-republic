@@ -385,7 +385,13 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
   })) : undefined;
   if (available) return [{ id: 'wait', label: '等下一次检查库存' }, ...available];
   if (market?.stage === 'travelling') return [{ id: 'wait', label: '继续前往市集' }];
+  const housing = observation.lifeSelf.housing;
+  if (housing?.rest) return [{ id: 'wait', label: '继续回家休息' }];
   const choices = [...availableModelChoices(observation, canAskCafe), ...deliveryChoices];
+  for (const { label, command } of housing?.options ?? []) {
+    const id = command.action === 'rentHome' ? 'home:rent:' + command.homeId : 'home:rest';
+    choices.push({ id, label, command: { ...command, requestId: randomUUID() } });
+  }
   if (market?.canVisit && (observation.lifeSelf.routine?.energy ?? 100) <= 60) {
     for (const item of market.affordableFoods) {
       choices.push({ id: 'market:go:' + item, label: '去市集买' + MARKET_ITEMS[item].label + ' · ' + MARKET_ITEMS[item].price + ' 张生活券',
@@ -477,6 +483,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       relationships: observation.lifeSelf.relationships, recent: observation.life.events.slice(-5).map(event => event.text),
       workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       conversations: observation.lifeSelf.conversations.slice(-12), plans: observation.lifeSelf.plans.slice(-8),
+      housing: observation.lifeSelf.housing,
       market: observation.lifeSelf.market,
       shelves: observation.life.workplaces.market,
       supplyDelivery: observation.lifeSelf.delivery,
@@ -509,6 +516,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
       'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
+      'Housing has a paid lease period. Compare the rent, your budget and estimated work commute. At home, rest after travelling there. Keep at least enough tickets for basic needs when possible.',
       'A market supply delivery earns life tickets when the crate arrives. An accepted delivery requires visiting the pier, then choosing to load before the final leg. Use the offered choices.',
       'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. If you cannot afford food, rest for free. A serving restores energy.',
       'Consider your current energy before choosing a shift or an outing. A completed shift or run spends energy. Use the rest choice when you want to recover.',

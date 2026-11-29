@@ -222,6 +222,8 @@ export class SharedPilotRuntime {
       case 'socialReply':
       case 'setRoutine':
       case 'restHere':
+      case 'rentHome':
+      case 'restAtHome':
       case 'acceptSupplyDelivery':
       case 'loadSupplyDelivery':
       case 'cancelSupplyDelivery':

@@ -546,6 +546,112 @@ sqliteTest('makes a restock depend on a separate resident delivering a crate fro
   } finally { t.close(); }
 });
 
+sqliteTest('keeps two residents’ leases private and moves a resident when their new job changes the commute', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('青榆', 'builder');
+    const b = await t.claim('林溪', 'researcher');
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    await send(a.cookie, { action: 'applyJob', jobId: 'works' });
+    await send(b.cookie, { action: 'applyJob', jobId: 'pier' });
+    const { key } = await (await t.change({ action: 'issue' }, a.cookie)).json();
+    const travel = await t.agent(key, { action: 'moveTo', destination: { place: 'plaza' }, requestId: randomUUID() });
+    expect(travel.ok).toBe(true);
+    t.advanceTo((await travel.json()).arrivesAt);
+    const previous = (await t.get()).events;
+    expect(previous).toHaveLength(2);
+    t.restart();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(t.file);
+    try {
+      db.exec('PRAGMA foreign_keys=OFF; BEGIN;');
+      for (const table of ['shared_pilot_residents', 'shared_pilot_moves']) {
+        const { sql } = db.prepare('SELECT sql FROM sqlite_master WHERE name=?').get(table) as { sql: string };
+        const previousTable = table + '_legacy';
+        db.exec(sql.replace(table, previousTable).replace(",'residence'", ''));
+        db.exec('INSERT INTO ' + previousTable + ' SELECT * FROM ' + table);
+        db.exec('DROP TABLE ' + table);
+        db.exec('ALTER TABLE ' + previousTable + ' RENAME TO ' + table);
+      }
+      db.exec('CREATE UNIQUE INDEX shared_pilot_active_movement ON shared_pilot_moves(resident_id) WHERE completed_at IS NULL;');
+      db.exec('PRAGMA user_version=14; COMMIT;');
+    } finally { db.close(); }
+    expect((await t.get(a.cookie)).events).toEqual(previous);
+    expect((await t.get(a.cookie)).life.careers['01'].jobId).toBe('works');
+    const rent = { action: 'rentHome', homeId: 'garden', requestId: randomUUID() };
+    expect((await t.change({ ...rent, rent: 0 }, a.cookie)).status).toBe(400);
+    expect((await t.change(rent)).status).toBe(401);
+    await send(a.cookie, rent);
+    await send(a.cookie, rent);
+    await send(b.cookie, { action: 'rentHome', homeId: 'north' });
+    const garden = (await own(a.cookie)).housing.lease;
+    expect(garden.homeId).toBe('garden');
+    expect((await own(a.cookie)).budget.balance).toBe(9);
+    expect((await own(b.cookie)).housing.lease.homeId).toBe('north');
+    expect((await own(b.cookie)).budget.balance).toBe(7);
+    expect(await t.get()).not.toHaveProperty('life.housing');
+    const arrivals = (await t.get()).residents.map((resident: { movement: { arrivesAt: number } }) => resident.movement.arrivesAt);
+    t.advanceTo(Math.max(...arrivals));
+
+    await send(a.cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+    t.advanceTo((await own(a.cookie)).hobby.activity.endsAt);
+    await send(a.cookie, { action: 'restAtHome' });
+    const recovery = (await own(a.cookie)).housing.rest;
+    t.advanceTo(recovery.arrivesAt);
+    expect((await own(a.cookie)).routine.energy).toBe(78);
+    expect((await t.get(a.cookie)).residents[0].place).toBe('residence');
+    t.restart();
+    t.advanceTo(recovery.endsAt);
+    expect((await own(a.cookie)).routine.energy).toBe(100);
+    const before = (await own(a.cookie)).housing.homes;
+    expect(before.find(({ id }) => id === 'garden').commuteSeconds).toBeLessThan(before.find(({ id }) => id === 'north').commuteSeconds);
+    expect((await t.change({ action: 'rentHome', homeId: 'garden', requestId: randomUUID() }, a.cookie)).status).toBe(409);
+    t.restart();
+    const baseline = readFileSync(t.file);
+
+    t.advanceTo(garden.paidThrough - 50_000);
+    await send(a.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(a.cookie)).routine.next.command).toMatchObject({ action: 'rentHome', homeId: 'garden' });
+    t.tick();
+    expect((await own(a.cookie)).housing.lease).toMatchObject({ homeId: 'garden', paidThrough: garden.paidThrough + 360_000 });
+    expect((await own(a.cookie)).budget.balance).toBe(6);
+
+    t.restart();
+    writeFileSync(t.file, baseline);
+    await send(a.cookie, { action: 'quitJob' });
+    await send(a.cookie, { action: 'applyJob', jobId: 'pier' });
+    await send(a.cookie, { action: 'setRoutine', enabled: true });
+    const choosing = await own(a.cookie);
+    const after = choosing.housing.homes;
+    expect(after.find(({ id }) => id === 'north').commuteSeconds).toBeLessThan(after.find(({ id }) => id === 'garden').commuteSeconds);
+    expect(choosing.routine.next.command).toMatchObject({ action: 'rentHome', homeId: 'north' });
+    expect(choosing.routine.next.reason).toMatch(/通勤.*秒/);
+    t.tick();
+    expect((await own(a.cookie)).housing.lease.homeId).toBe('north');
+    expect((await own(a.cookie)).budget.balance).toBe(4);
+    expect((await own(b.cookie)).budget.balance).toBe(7);
+    t.advanceTo(garden.paidThrough);
+    expect((await own(b.cookie)).housing.lease).toBeUndefined();
+    expect((await own(b.cookie)).budget.balance).toBe(7);
+    const relocated = (await t.get()).residents[0].movement;
+    t.advanceTo(Math.max(garden.paidThrough, relocated.arrivesAt));
+    expect((await t.get()).residents[0].movement).toMatchObject({ locationLabel: '北岸公寓', status: 'arrived' });
+    await send(b.cookie, { action: 'rentHome', homeId: 'north' });
+    const secondArrival = (await t.get()).residents[1].movement.arrivesAt;
+    t.advanceTo(secondArrival);
+    const residents = (await t.get()).residents;
+    expect(residents[1].movement).toMatchObject({ locationLabel: '北岸公寓', status: 'arrived' });
+    expect(Math.abs(residents[0].position[0] - residents[1].position[0])).toBeGreaterThan(0.9);
+    expect(await t.get()).toMatchObject({ events: expect.arrayContaining([
+      expect.objectContaining({ kind: 'MOVE_ARRIVED', locationLabel: '北岸公寓' }),
+    ]) });
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();
