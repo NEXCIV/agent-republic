@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
-import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { CITY_JOBS, CITY_SOCIAL, MARKET_TRAINING_SHIFTS, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
@@ -237,6 +237,8 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   const travelling = shift?.stage === 'travelling';
   const showCurrent = career.jobId && (!workplace || workplace === career.jobId);
   const jobs = (Object.keys(CITY_JOBS) as (keyof typeof CITY_JOBS)[]).filter(id => id !== career.jobId && (!workplace || workplace === id));
+  const { marketShifts, currentMarketDuties, commute } = own.careerDevelopment;
+  const presentCommute = career.jobId ? commute[career.jobId] : undefined;
 
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={workplace ? `${CITY_JOBS[workplace].workplace}招聘` : '职业与招聘'}>
     <h3>{showCurrent ? '当前工作' : workplace ? '现场招聘' : '职业与招聘'}</h3>
@@ -245,29 +247,40 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
       <strong>{CITY_JOBS[career.jobId].title}</strong>
       <small>{career.rank} · 已完成 {career.experience} 班 · {career.completedTasks} 项工作</small>
       <small>每班 {SHIFT_WAGE} 张生活券 · 完成当班工作另加 {WORK_BONUS} 张</small>
+      {presentCommute !== undefined && <small>从住处步行单程约 {presentCommute} 秒</small>}
+      {career.jobId === 'market' && (marketShifts >= MARKET_TRAINING_SHIFTS
+        ? <small>已可在同一班次处理两类补货</small>
+        : <small>补货培训 {marketShifts} / {MARKET_TRAINING_SHIFTS} 班 · 每班完成一次补货后计入</small>)}
       {(working || travelling) && <p data-shift={shift.stage} role="status">{working ? '正在值班' : '正在去上班'}</p>}
       {working && <>
         <progress aria-label="当班进度" max={shift.endsAt - shift.arrivesAt} value={Math.max(0, at - shift.arrivesAt)} />
         <small>{shift.tasksDone > 0 ? `当班已处理 ${shift.tasksDone} 项工作` : '查看现场情况后选择当班工作。'}</small>
         {shift.jobId === 'cafe' && !own.careerActions.some(option => option.command.action === 'workShift') && <small>有新订单时可以接手制作。</small>}
+        {shift.jobId === 'market' && currentMarketDuties > 1 && <small>本班可补 {currentMarketDuties} 类商品</small>}
       </>}
       {!working && !travelling && career.readyAt > at && <small>下一班还有 {Math.ceil((career.readyAt - at) / 1000)} 秒</small>}
       {(working || travelling) && onFollow && <button type="button" onClick={onFollow}>跟看工作</button>}
       <div className={styles.lifeButtons}>
-        {own.careerActions.map(option => <button type="button" key={option.label} disabled={locked || Boolean(option.reason)}
+        {own.careerActions.filter(option => option.command.action !== 'switchJob').map(option => <button type="button" key={option.label} disabled={locked || Boolean(option.reason)}
           title={option.reason} onClick={() => void submit(option.command, option.command.action === 'startShift' ? '已开始上班行程。'
             : option.command.action === 'workStep' || option.command.action === 'workShift' ? `已处理「${option.label.split(' · ')[0]}」。` : '职业安排已更新。')}>
           {option.label}
         </button>)}
       </div>
     </div>}
-    {career.jobId && jobs.length > 0 && <small className={styles.lifeMeta}>可先在当前工作中辞职，再应聘其他岗位。</small>}
     {jobs.map(jobId => {
       const job = CITY_JOBS[jobId];
+      const option = own.careerActions.find(({ command }) =>
+        (command.action === 'applyJob' || command.action === 'switchJob') && command.jobId === jobId);
+      const seconds = commute[jobId];
       return <div key={jobId} className={styles.lifeCard}>
         <strong>{job.title}</strong><p>{job.description}</p>
         <small>{job.workplace} · 已积累 {own.experience[jobId] ?? 0} 班经验</small>
-        <button type="button" disabled={locked || Boolean(career.jobId)} onClick={() => void submit({ action: 'applyJob', jobId }, `已入职${job.title}。`)}>应聘{job.title}</button>
+        {seconds !== undefined && <small>从住处步行单程约 {seconds} 秒</small>}
+        {option && <button type="button" disabled={locked || Boolean(option.reason)} title={option.reason}
+          onClick={() => void submit(option.command, option.command.action === 'switchJob' ? `已转任${job.title}。` : `已入职${job.title}。`)}>
+          {option.label}
+        </button>}
       </div>;
     })}
   </section>;

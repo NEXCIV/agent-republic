@@ -23,6 +23,8 @@ import { goalView, MAX_RENT_RESERVE, newGoalRecord, recordSharedRun, setLifeGoal
 export const STARTER_TICKETS = 12;
 export const SHIFT_WAGE = 6;
 export const WORK_BONUS = 2;
+export const MARKET_TRAINING_SHIFTS = 2;
+const JOB_REVIEW_DELAY_MS = 120_000;
 
 export const CITY_JOBS = {
   cafe: { title: '咖啡摊店员', place: 'cafe', workplace: '咖啡街', description: '整理柜台，按顾客点单制作咖啡。', duration: 38_000,
@@ -47,6 +49,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('setRoutine'), requestId, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('restHere'), requestId }).strict(),
   z.object({ action: z.literal('applyJob'), requestId, jobId: jobSchema }).strict(),
+  z.object({ action: z.literal('switchJob'), requestId, jobId: jobSchema }).strict(),
   z.object({ action: z.literal('startShift'), requestId }).strict(),
   z.object({ action: z.literal('workStep'), requestId, step: z.union([z.literal(0), z.literal(1)]) }).strict(),
   z.object({ action: z.literal('workShift'), requestId, task: workTaskSchema }).strict(),
@@ -69,15 +72,19 @@ export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
 export type JobId = z.infer<typeof jobSchema>;
 type SocialVerb = z.infer<typeof verbSchema>;
-type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number; tasksDone?: string[] };
-type Career = { jobId?: JobId; experience: Partial<Record<JobId, number>>; performance: Partial<Record<JobId, number>>; readyAt: number; shift?: Shift };
+type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number; tasksDone?: string[]; marketDuties?: 2 };
+type JobCommutes = Partial<Record<JobId, number>>;
+type Career = {
+  jobId?: JobId; experience: Partial<Record<JobId, number>>; performance: Partial<Record<JobId, number>>;
+  readyAt: number; shift?: Shift; marketShifts?: number; jobChangedAt?: number;
+};
 type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
 type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
   status: OfferStatus; group?: number; meetAt?: number };
 type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
-  kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SUPPLY_DELIVERED' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL' | 'PEER_SPOKE' | 'PLAN_AGREED' | 'PLAN_FULFILLED'; verb?: SocialVerb };
+  kind: 'JOB_HIRED' | 'JOB_CHANGED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SUPPLY_DELIVERED' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL' | 'PEER_SPOKE' | 'PLAN_AGREED' | 'PLAN_FULFILLED'; verb?: SocialVerb };
 type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; lineId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
 
 export type LifeState = {
@@ -121,6 +128,11 @@ function canAccept(offer: Offer, context: LifeContext) {
   if (offer.verb === 'coffee') return pair.near && pair.atCafe;
   if (offer.verb === 'help') return pair.near && pair.helpAvailable;
   return true;
+}
+
+function marketTraining(career: Career) {
+  // Older market shifts allowed at most one completed task per shift.
+  return career.marketShifts ?? Math.min(career.experience.market ?? 0, career.performance.market ?? 0, MARKET_TRAINING_SHIFTS);
 }
 
 const career = (): Career => ({ experience: { cafe: 0, works: 0 }, performance: { cafe: 0, works: 0 }, readyAt: 0 });
@@ -355,8 +367,15 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     const shift = career.shift;
     if (!shift || shift.recorded || at < shift.endsAt) continue;
     shift.recorded = true;
-    career.experience[shift.jobId] = (career.experience[shift.jobId] ?? 0) + 1;
     const tasks = shift.nextStep + (shift.tasksDone?.length ?? 0);
+    const marketShifts = marketTraining(career);
+    if (shift.jobId === 'market') {
+      career.marketShifts = Math.min(MARKET_TRAINING_SHIFTS, marketShifts + (tasks > 0 ? 1 : 0));
+      if (career.marketShifts > marketShifts && career.marketShifts === MARKET_TRAINING_SHIFTS) {
+        recordRoutine(residentRoutine(life, id), shift.endsAt, '市集工作已熟练', { reason: '下一班可处理两类货架补货' });
+      }
+    }
+    career.experience[shift.jobId] = (career.experience[shift.jobId] ?? 0) + 1;
     career.performance[shift.jobId] = (career.performance[shift.jobId] ?? 0) + tasks;
     career.readyAt = shift.endsAt + SHIFT_BREAK;
     const routine = residentRoutine(life, id);
@@ -414,8 +433,23 @@ function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
 }
 
 function availableWork(life: LifeState, shift: Shift, at: number, input?: WorkplaceInput) {
-  if (at < shift.arrivesAt || at >= shift.endsAt || (shift.jobId !== 'cafe' && shift.tasksDone?.length)) return [];
+  const limit = shift.jobId === 'cafe' ? Infinity : shift.marketDuties ?? 1;
+  if (at < shift.arrivesAt || at >= shift.endsAt || (shift.tasksDone?.length ?? 0) >= limit) return [];
   return workTasks(shift.jobId, life.workplaces, at, input).filter(({ task }) => !shift.tasksDone?.includes(workTaskId(task)));
+}
+
+function transferIssue(life: LifeState, actor: Resident, job: JobId, at: number, context: LifeContext) {
+  const current = life.careers[actor]!.jobId;
+  if (!current) return '请直接应聘岗位。';
+  if (current === job) return '已经在这个岗位工作。';
+  if (!context.free[actor] || activeShift(life, actor, at)) return '当前活动或班次结束后可以换岗。';
+}
+
+function commuteOptions(life: LifeState, actor: Resident, at: number, context: LifeContext): JobCommutes {
+  const lease = life.housing?.[actor]?.lease;
+  const commute = context.commute;
+  if (!lease || at >= lease.paidThrough || !commute) return {};
+  return Object.fromEntries(jobSchema.options.map(job => [job, commute(lease.homeId, job, actor)]));
 }
 
 export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
@@ -433,10 +467,18 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
     { label: '去上班', command: { action: 'startShift' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt ? '还没到下一班。' : undefined },
     { label: '请假', command: { action: 'takeJobLeave' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt - SHIFT_BREAK ? '已经请假。' : undefined },
     { label: '辞职', command: { action: 'quitJob' }, reason: activeShift(life, actor, at) ? '请先结束当班工作。' : undefined },
-  ] : (Object.keys(CITY_JOBS) as JobId[]).map(jobId => ({ label: `应聘${CITY_JOBS[jobId].title}`, command: { action: 'applyJob', jobId } })));
+  ] : jobSchema.options.map(jobId => ({ label: `应聘${CITY_JOBS[jobId].title}`, command: { action: 'applyJob', jobId } })));
+  if (career.jobId) for (const jobId of jobSchema.options) {
+    if (career.jobId !== jobId) careerActions.push({
+      label: '转任' + CITY_JOBS[jobId].title, command: { action: 'switchJob', jobId }, reason: transferIssue(life, actor, jobId, at, context),
+    });
+  }
   const socialActions = context.peers.filter(peer => peer !== actor).flatMap(peer => verbSchema.options.map(verb => ({ label: CITY_SOCIAL[verb], command: { action: 'socialOffer' as const, verb, target: peer },
     reason: socialIssue(life, actor, peer, verb, at, context) })));
-  return { careerActions, socialActions };
+  return { careerActions, socialActions, careerDevelopment: {
+    marketShifts: marketTraining(career), currentMarketDuties: shift?.marketDuties ?? 1,
+    commute: commuteOptions(life, actor, at, context),
+  } };
 }
 
 type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
@@ -743,15 +785,29 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     case 'applyJob':
       if (career.jobId) throw new LifeActionError('CONFLICT', '请先辞去当前职业。');
       career.jobId = action.jobId;
+      career.jobChangedAt = at;
       career.readyAt = at;
       recordRoutine(residentRoutine(life, actor), at, '入职 · ' + CITY_JOBS[action.jobId].title, { reason });
       log(life, { ...baseEvent, kind: 'JOB_HIRED', text: `${actor} 号入职${CITY_JOBS[action.jobId].title}。` });
       break;
+    case 'switchJob': {
+      const issue = transferIssue(life, actor, action.jobId, at, context);
+      if (issue) throw new LifeActionError('CONFLICT', issue);
+      const former = CITY_JOBS[career.jobId!].title;
+      const next = CITY_JOBS[action.jobId].title;
+      career.jobId = action.jobId;
+      career.jobChangedAt = at;
+      delete career.shift;
+      recordRoutine(residentRoutine(life, actor), at, '转任 · ' + next, { reason: reason ?? '原岗位是' + former });
+      log(life, { ...baseEvent, kind: 'JOB_CHANGED', text: `${actor} 号从${former}转任${next}。` });
+      break;
+    }
     case 'startShift': {
       if (!context.free[actor]) throw new LifeActionError('BUSY', '请先完成当前活动。');
       if (!career.jobId || at < career.readyAt) throw new LifeActionError('CONFLICT', '暂无可开始的班次。');
       const arrivesAt = effects.start(career.jobId);
-      career.shift = { jobId: career.jobId, arrivesAt, endsAt: arrivesAt + CITY_JOBS[career.jobId].duration, recorded: false, nextStep: 0 };
+      career.shift = { jobId: career.jobId, arrivesAt, endsAt: arrivesAt + CITY_JOBS[career.jobId].duration, recorded: false, nextStep: 0,
+        marketDuties: career.jobId === 'market' && marketTraining(career) >= MARKET_TRAINING_SHIFTS ? 2 : undefined };
       recordRoutine(residentRoutine(life, actor), at, '出发上班 · ' + CITY_JOBS[career.jobId].title, { reason });
       break;
     }
@@ -921,6 +977,29 @@ function ownStall(life: LifeState, actor: Resident, at: number, context: LifeCon
 
 type NextActivity = { label: string; reason?: string; command?: LifeIntent };
 
+function considerJobChange(career: Career, at: number, options: ReturnType<typeof lifeOptions>, preferred: JobId): NextActivity | undefined {
+  const current = career.jobId!;
+  const commute = options.careerDevelopment.commute;
+  const from = commute[current];
+  if (from === undefined || (career.jobChangedAt !== undefined && at - career.jobChangedAt < JOB_REVIEW_DELAY_MS)) return;
+  const value = (job: JobId) => (job === preferred ? 12 : 0)
+    + (job === 'market' && options.careerDevelopment.marketShifts >= MARKET_TRAINING_SHIFTS ? 12 : 0);
+  let best: NextActivity | undefined;
+  let bestScore = 24;
+  for (const option of options.careerActions) {
+    if (option.reason || option.command.action !== 'switchJob') continue;
+    const target = option.command.jobId;
+    const to = commute[target];
+    if (to === undefined) continue;
+    const saved = from - to;
+    const score = saved + value(target) - value(current);
+    if (saved < 10 || score <= bestScore) continue;
+    bestScore = score;
+    best = { ...option, reason: '从住处出发单程通勤少约 ' + saved + ' 秒' + (target === preferred ? '，也符合兴趣' : '') };
+  }
+  return best;
+}
+
 function autonomousInterest(hobby: ReturnType<typeof ownHobby>, meetups: ReturnType<typeof ownMeetups>, at: number, allowGuide: boolean): NextActivity | undefined {
   const preferred = meetups.options.find(option => option.preferred);
   const style = hobby.socialStyle;
@@ -1058,8 +1137,15 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     return { ...errand, reason: '市集后仓缺货，送货可以赚生活券' };
   }
   if (at >= routine.nextWorkAt && at >= career.readyAt) {
-    if (career.jobId) return { label: '去' + CITY_JOBS[career.jobId].workplace + '上班', reason: '到了可出勤时间，精力够用', command: { action: 'startShift' } };
     const jobId = hobby.preference === 'photo' ? 'pier' : hobby.preference === 'run' ? 'market' : 'cafe';
+    if (career.jobId) {
+      const transfer = !hungry && considerJobChange(career, at, options, jobId);
+      if (transfer) return transfer;
+      const commute = options.careerDevelopment.commute[career.jobId];
+      return { label: '去' + CITY_JOBS[career.jobId].workplace + '上班',
+        reason: commute === undefined ? '到了可出勤时间，精力够用' : '目前岗位单程通勤约 ' + commute + ' 秒，继续积累经验',
+        command: { action: 'startShift' } };
+    }
     return { label: '应聘' + CITY_JOBS[jobId].title, reason: hobby.preference === 'photo' ? '巡护时可以熟悉北岸的取景点'
       : hobby.preference === 'run' ? '市集离广场跑线近' : '附近咖啡摊有空缺', command: { action: 'applyJob', jobId } };
   }

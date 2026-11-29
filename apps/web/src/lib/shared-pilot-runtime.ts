@@ -211,6 +211,7 @@ export class SharedPilotRuntime {
       case 'observe':
         return observation;
       case 'applyJob':
+      case 'switchJob':
       case 'startShift':
       case 'workStep':
       case 'workShift':

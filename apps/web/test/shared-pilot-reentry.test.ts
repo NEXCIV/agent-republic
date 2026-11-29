@@ -1114,6 +1114,98 @@ sqliteTest('swaps goal-driven choices and confirms a fixed running partner after
   } finally { t.close(); }
 });
 
+sqliteTest('unlocks broader market duties only after two productive shifts settle', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('小林', 'service');
+    const b = await t.claim('清和', 'citizen');
+    const act = (action: object, cookie = a.cookie) => t.change({ requestId: randomUUID(), ...action }, cookie);
+    const send = async (action: object, cookie = a.cookie) => {
+      const response = await act(action, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const once = async () => (await t.get(a.cookie)).ownLife;
+    const restock = (item: string) => ({ action: 'workShift', task: { kind: 'market', item } });
+    await send({ action: 'applyJob', jobId: 'market' });
+    expect((await act({ action: 'switchJob', jobId: 'pier' }, b.cookie)).status).toBe(409);
+    expect((await act({ action: 'switchJob', jobId: 'pier', residentId: '02' })).status).toBe(400);
+
+    const start = async () => {
+      await send({ action: 'startShift' });
+      const shift = (await t.get()).life.careers['01'].shift;
+      expect((await act({ action: 'switchJob', jobId: 'pier' })).status).toBe(409);
+      t.advanceTo(shift.arrivesAt);
+      return shift;
+    };
+    const end = async (endsAt: number) => {
+      t.advanceTo(endsAt + 35_000);
+      return once();
+    };
+
+    const idle = await start();
+    expect((await end(idle.endsAt)).careerDevelopment.marketShifts).toBe(0);
+    const first = await start();
+    await send(restock('fruit'));
+    expect((await act(restock('bread'))).status).toBe(409);
+    expect((await end(first.endsAt)).careerDevelopment.marketShifts).toBe(1);
+
+    const second = await start();
+    await send(restock('postcards'));
+    expect((await once()).careerDevelopment.marketShifts).toBe(1);
+    await end(second.endsAt);
+    t.restart();
+    expect((await once()).careerDevelopment.marketShifts).toBe(2);
+    expect((await t.get(b.cookie)).ownLife.careerDevelopment.marketShifts).toBe(0);
+
+    t.advanceTo(second.endsAt + 150_000);
+    const skilled = await start();
+    await send(restock('bread'));
+    await send(restock('postcards'));
+    expect((await act(restock('postcards'))).status).toBe(409);
+    expect((await t.get()).life.careers['01'].shift.tasksDone).toBe(2);
+    await end(skilled.endsAt);
+    expect((await once()).budget.balance).toBe(42);
+  } finally { t.close(); }
+});
+
+sqliteTest('keeps the local job and switches the distant worker to a better commute without losing experience', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('远山', 'citizen', 'photo');
+    const b = await t.claim('白露', 'researcher', 'photo');
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    for (const { cookie } of [a,b]) {
+      await send(cookie, { action: 'applyJob', jobId: 'works' });
+      await send(cookie, { action: 'startShift' });
+    }
+    const careers = (await t.get()).life.careers;
+    const lastShift = Math.max(careers['01'].shift.endsAt, careers['02'].shift.endsAt);
+    t.advanceTo(lastShift);
+    await send(a.cookie, { action: 'rentHome', homeId: 'garden' });
+    await send(b.cookie, { action: 'rentHome', homeId: 'north' });
+    const workDue = lastShift + 180_000;
+    t.advanceTo(workDue);
+    for (const { cookie } of [a,b]) await send(cookie, { action: 'setRoutine', enabled: true });
+    const near = await own(a.cookie);
+    const far = await own(b.cookie);
+    expect(near.routine.next.command.action).toBe('startShift');
+    expect(far.routine.next).toMatchObject({ command: { action: 'switchJob', jobId: 'pier' }, reason: expect.stringMatching(/通勤.*秒/) });
+    expect(far.careerDevelopment.commute.pier).toBeLessThan(far.careerDevelopment.commute.works);
+    t.tick();
+    expect((await t.get()).life.careers['01'].jobId).toBe('works');
+    expect((await t.get()).life.careers['02'].jobId).toBe('pier');
+    expect((await own(b.cookie)).experience.works).toBe(1);
+    expect((await own(b.cookie)).routine.entries.some(entry => entry.reason?.includes('单程通勤'))).toBe(true);
+    t.restart();
+    expect((await t.get()).life.careers['02'].jobId).toBe('pier');
+    expect((await own(b.cookie)).experience.works).toBe(1);
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();
