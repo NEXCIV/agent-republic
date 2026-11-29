@@ -468,6 +468,84 @@ sqliteTest('replays a tired resident resting on a tight budget or buying fruit w
   } finally { t.close(); }
 });
 
+sqliteTest('makes a restock depend on a separate resident delivering a crate from the pier', async () => {
+  const t = city();
+  try {
+    const clerk = await t.claim('遥川', 'service');
+    const courier = await t.claim('杉叶', 'builder');
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const view = (cookie = courier.cookie) => t.get(cookie);
+    const fruit = async () => (await view()).life.workplaces.market.find((item: { id: string }) => item.id === 'fruit');
+    await send(clerk.cookie, { action: 'applyJob', jobId: 'market' });
+    await send(clerk.cookie, { action: 'startShift' });
+    t.advanceTo((await view()).life.careers['01'].shift.arrivesAt);
+    await send(clerk.cookie, { action: 'workShift', task: { kind: 'market', item: 'fruit' } });
+    t.advanceTo((await view()).life.careers['01'].shift.endsAt + 35_000);
+    for (const { cookie } of [clerk, courier, clerk]) {
+      await send(cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+      t.advanceTo((await view(cookie)).ownLife.hobby.activity.endsAt + 17_000);
+      await send(cookie, { action: 'goToMarket', item: 'fruit' });
+      const visit = (await view(cookie)).ownLife.market.visit;
+      t.advanceTo(visit.arrivesAt);
+      await send(cookie, { action: 'marketSupply', choice: 'take', visitId: visit.id, revision: visit.revision });
+      t.advanceTo(visit.arrivesAt + 90_001);
+    }
+    expect(await fruit()).toMatchObject({ stock: 2, reserve: 0 });
+    const before = await view();
+    t.restart();
+    const baseline = readFileSync(t.file);
+    for (const deliver of [false, true, 'rules'] as const) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(before.serverTime);
+      const initialTickets = (await view()).ownLife.budget.balance;
+      if (deliver === 'rules') {
+        await send(courier.cookie, { action: 'setRoutine', enabled: true });
+        t.tick();
+      } else await send(courier.cookie, { action: 'acceptSupplyDelivery', item: 'fruit' });
+      const trip = (await view()).ownLife.delivery.current;
+      const load = { action: 'loadSupplyDelivery', deliveryId: trip.id, requestId: randomUUID() };
+      expect((await t.change(load, courier.cookie)).ok).toBe(false);
+      expect((await t.change(load, clerk.cookie)).ok).toBe(false);
+      expect((await t.change({ action: 'acceptSupplyDelivery', item: 'fruit', requestId: randomUUID() }, clerk.cookie)).ok).toBe(false);
+      t.advanceTo(trip.arrivesAt);
+      if (deliver) {
+        if (deliver === 'rules') t.tick();
+        else {
+          await send(courier.cookie, load);
+          await send(courier.cookie, load);
+        }
+        const returning = (await view()).ownLife.delivery.current;
+        expect(returning.stage).toBe('toMarket');
+        expect(await fruit()).toMatchObject({ stock: 2, reserve: 0 });
+        expect((await view()).ownLife.budget.balance).toBe(initialTickets);
+        t.restart();
+        t.advanceTo(returning.arrivesAt);
+        expect(await fruit()).toMatchObject({ stock: 2, reserve: 5 });
+        expect((await view()).ownLife.budget.balance).toBe(initialTickets + 8);
+        expect((await view()).ownLife.delivery.current.stage).toBe('delivered');
+        await send(clerk.cookie, { action: 'startShift' });
+        t.advanceTo((await view()).life.careers['01'].shift.arrivesAt);
+        await send(clerk.cookie, { action: 'workShift', task: { kind: 'market', item: 'fruit' } });
+        expect(await fruit()).toMatchObject({ stock: 5, reserve: 2 });
+      } else {
+        t.advanceTo(trip.deadline);
+        expect(await fruit()).toMatchObject({ stock: 2, reserve: 0 });
+        expect((await view()).ownLife.budget.balance).toBe(initialTickets);
+        expect((await view()).ownLife.delivery.current.stage).toBe('expired');
+        expect((await view()).life.supplyOrders).toContainEqual({ item: 'fruit', pay: 8 });
+        await send(clerk.cookie, { action: 'startShift' });
+        t.advanceTo((await view()).life.careers['01'].shift.arrivesAt);
+        const blocked = { action: 'workShift', task: { kind: 'market', item: 'fruit' }, requestId: randomUUID() };
+        expect((await t.change(blocked, clerk.cookie)).ok).toBe(false);
+      }
+    }
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

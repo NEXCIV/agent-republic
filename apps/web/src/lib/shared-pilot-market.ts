@@ -1,6 +1,6 @@
 import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
-import { foodSchema, foodStock, MARKET_ITEMS, type FoodDemand, type MarketFood, type WorkplaceState } from './shared-pilot-workplaces';
+import { foodSchema, foodReserve, foodStock, MARKET_ITEMS, type FoodDemand, type MarketFood, type WorkplaceState } from './shared-pilot-workplaces';
 
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const marketActions = [
@@ -49,7 +49,7 @@ export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceS
   const price = visit?.price ?? 0;
   const canBuy = remaining > 0 && price <= balance;
   const canSwitch = visit && foodStock(workplace, alternate) > 0 && affordableFoods.includes(alternate) && !visit.switched;
-  const mightRestock = staffArrival !== undefined && visit !== undefined && staffArrival < visit.deadline;
+  const mightRestock = staffArrival !== undefined && visit !== undefined && staffArrival < visit.deadline && foodReserve(workplace, visit.item) > 0;
   if (visit && stage === 'atMarket') {
     const offer = (choice: Decision['choice'], label: string, reason?: string) =>
       choices.push({ label, command: { action: 'marketSupply', choice, visitId: visit.id, revision: visit.revision }, reason });

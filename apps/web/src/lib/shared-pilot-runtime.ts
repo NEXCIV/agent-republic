@@ -222,6 +222,9 @@ export class SharedPilotRuntime {
       case 'socialReply':
       case 'setRoutine':
       case 'restHere':
+      case 'acceptSupplyDelivery':
+      case 'loadSupplyDelivery':
+      case 'cancelSupplyDelivery':
       case 'goToMarket':
       case 'marketSupply':
       case 'setHobby':

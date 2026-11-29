@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
@@ -185,14 +186,18 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
   </section>;
 }
 
-export function MarketPanel({ own, at, connected, state }: {
+export function MarketPanel({ own, at, connected, state, orders }: {
   own?: OwnLifeView; at: number; connected: boolean; state: SharedPilotView['life']['workplaces'];
+  orders: SharedPilotView['life']['supplyOrders'];
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const market = own?.market;
   const visit = market?.visit;
   const travelling = market?.stage === 'travelling';
   const atMarket = market?.stage === 'atMarket';
+  const delivery = own?.delivery.current;
+  const deliveryOptions = own?.delivery.options ?? [];
+  const atPier = deliveryOptions.some(({ command }) => command.action === 'loadSupplyDelivery');
 
   return <section className={styles.lifeCard} aria-label="市集补给">
     <strong>市集补给</strong>
@@ -202,6 +207,7 @@ export function MarketPanel({ own, at, connected, state }: {
         <span>{item.label}{item.price !== undefined && <small> · {item.price} 张生活券</small>}</span>
         <small>{item.stock === 0 ? '缺货' : item.stock + ' / ' + item.capacity}
           {item.waiting > 0 && ' · ' + item.waiting + ' 人等候'}</small>
+        {item.reserve !== undefined && <small className={styles.marketReserve}>后仓 {item.reserve} 份</small>}
       </li>)}
     </ul>
     {feedback}
@@ -222,6 +228,25 @@ export function MarketPanel({ own, at, connected, state }: {
       </div> : <small>{(own?.routine.energy ?? 100) >= 100 ? '精力已满' : !market.affordableFoods.length ? '生活券不足。可以在居民面板免费休息。' : market.readyAt > at
         ? '下次可购买还有 ' + Math.ceil((market.readyAt - at) / 1000) + ' 秒' : '完成手头的安排后可前往'}</small>}
     </>}
+    <section className={styles.lifeCard} aria-label="补货委托">
+      <strong>补货委托</strong>
+      {orders.length === 0 && <small>目前没有待运的货。</small>}
+      {orders.map(order => <small key={order.item}>{MARKET_ITEMS[order.item].label} · {order.assigned
+        ? order.assigned + ' 号' + (order.stage === 'toPier' ? '去码头提货' : '正送往市集') : '待接单 · 报酬 ' + order.pay + ' 张'}</small>)}
+      {delivery && <p role="status">{MARKET_ITEMS[delivery.item].label} · {{
+        toPier: atPier ? '已到北岸码头' : '前往北岸码头提货',
+        toMarket: '运往街角市集',
+        delivered: '已送达后仓 · 收到 ' + DELIVERY_PAY + ' 张生活券',
+        expired: '委托已超时',
+        cancelled: '已放弃委托',
+      }[delivery.stage]}</p>}
+      {delivery?.stage === 'toPier' && atPier && <small>提货还剩 {Math.ceil(Math.max(0, delivery.deadline - at) / 1000)} 秒</small>}
+      {deliveryOptions.length > 0 && <div className={styles.lifeButtons}>
+        {deliveryOptions.map(option => <button key={option.label} type="button" disabled={locked}
+          onClick={() => void submit(option.command, option.command.action === 'acceptSupplyDelivery'
+            ? '已接单，前往北岸码头。' : option.command.action === 'loadSupplyDelivery' ? '已提货。' : '已放弃委托。')}>{option.label}</button>)}
+      </div>}
+    </section>
   </section>;
 }
 

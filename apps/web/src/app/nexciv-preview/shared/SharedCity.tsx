@@ -297,6 +297,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small></div></div>
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
+              : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.resting.includes(id) ? '正在休息'
               : rest?.stage === 'resting' ? '在咖啡街长椅休息'
@@ -365,7 +366,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
         {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
-          connected={status === 'live'} state={snapshot.life.workplaces} />}
+          connected={status === 'live'} state={snapshot.life.workplaces} orders={snapshot.life.supplyOrders} />}
         {snapshot && (atWorkplace === 'pier' || atWorkplace === 'theatre') &&
           <WorkplaceStatus workplace={atWorkplace} state={snapshot.life.workplaces} />}
         {lifeProps && ownCareer && (atWorkplace || (ownResident && selectedResident === ownResident)) && <CareerPanel

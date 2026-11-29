@@ -30,6 +30,7 @@ type TheatreReport = { publishedAt: number; bulletin: string; text: string; open
 export type WorkplaceState = {
   stock?: Partial<Record<Item, number>>;
   foodStock?: Partial<Record<MarketFood, number>>;
+  foodReserve?: Partial<Record<MarketFood, number>>;
   pier?: PierReport;
   theatre?: TheatreReport;
 };
@@ -56,6 +57,15 @@ export function foodStock(state: WorkplaceState | undefined, item: MarketFood) {
   return state?.foodStock?.[item] ?? MARKET_ITEMS[item].initial;
 }
 
+export function foodReserve(state: WorkplaceState | undefined, item: MarketFood) {
+  return state?.foodReserve?.[item] ?? MARKET_ITEMS[item].capacity;
+}
+
+export function receiveFoodDelivery(state: WorkplaceState, item: MarketFood) {
+  const quantity = MARKET_ITEMS[item].capacity;
+  (state.foodReserve ??= {})[item] = foodReserve(state, item) + quantity;
+}
+
 export function takeFood(state: WorkplaceState, item: MarketFood) {
   const stock = foodStock(state, item);
   if (stock < 1) return false;
@@ -67,7 +77,8 @@ const marketStock = (state: WorkplaceState | undefined, at: number, demand: Food
   const { capacity, label } = MARKET_ITEMS[id];
   const stock = id === 'postcards' ? legacyStock(state, id, at) : foodStock(state, id);
   const waiting = id === 'postcards' ? 0 : demand[id] ?? 0;
-  return { id, label, stock, capacity, waiting, price: id === 'postcards' ? undefined : MARKET_ITEMS[id].price };
+  const reserve = id === 'postcards' ? undefined : foodReserve(state, id);
+  return { id, label, stock, capacity, waiting, reserve, price: id === 'postcards' ? undefined : MARKET_ITEMS[id].price };
 });
 const bulletinKey = (theatre: Theatre) => `${theatre.phase}:${theatre.booking?.opensAt ?? 0}`;
 const score = (cue: string) => cue === '多道鱼影交错' ? 3 : cue === '出现较宽的水纹' ? 2 : cue === '有小鱼掠过' ? 1 : 0;
@@ -91,7 +102,7 @@ export function workTasks(job: string, state: WorkplaceState | undefined, at: nu
   } else if (job === 'market') {
     const shelves = marketStock(state, at, input?.marketDemand).sort((a,b) => b.waiting - a.waiting);
     for (const item of shelves) {
-      if (item.stock < item.capacity) options.push({ task: { kind: 'market', item: item.id },
+      if (item.stock < item.capacity && item.reserve !== 0) options.push({ task: { kind: 'market', item: item.id },
         label: `补${item.label} · 剩 ${item.stock}/${item.capacity}` + (item.waiting ? ` · ${item.waiting} 位居民等候` : '') });
     }
   } else if (job === 'pier' && input?.fishing) {
@@ -110,10 +121,20 @@ export function workTasks(job: string, state: WorkplaceState | undefined, at: nu
 
 export function recordWork(state: WorkplaceState, task: Exclude<WorkTask, { kind: 'coffee' }>, at: number, input?: WorkplaceInput) {
   switch (task.kind) {
-    case 'market':
-      if (task.item === 'postcards') (state.stock ??= {})[task.item] = at;
-      else (state.foodStock ??= {})[task.item] = MARKET_ITEMS[task.item].capacity;
-      return `补满了市集的${MARKET_ITEMS[task.item].label}`;
+    case 'market': {
+      const item = task.item;
+      const { capacity, label } = MARKET_ITEMS[item];
+      if (item === 'postcards') {
+        (state.stock ??= {})[item] = at;
+        return '补满了市集的' + label;
+      }
+      const stocked = foodStock(state, item);
+      const reserve = foodReserve(state, item);
+      const moved = Math.min(capacity - stocked, reserve);
+      (state.foodStock ??= {})[item] = stocked + moved;
+      (state.foodReserve ??= {})[item] = reserve - moved;
+      return stocked + moved === capacity ? '补满了市集的' + label : '给市集补了 ' + moved + ' 份' + label;
+    }
     case 'pier': {
       const fishing = input!.fishing!;
       const spot = pierSpot(fishing, task.zone);

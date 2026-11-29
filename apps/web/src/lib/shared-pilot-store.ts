@@ -27,6 +27,7 @@ import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema,
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
   lifeProjection, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type LifeState } from './shared-pilot-life';
+import { deliveryOpen } from './shared-pilot-supply';
 import { marketDemand, marketOccupied } from './shared-pilot-market';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
@@ -99,7 +100,7 @@ type MovementRow = {
   arrives_at: number;
   completed_at: number | null;
 };
-type ActivityRoute = InspectionRoute & Pick<CityWalk, 'stops' | 'facing'> & { benchRest?: true; noticeRead?: true; theatreWalk?: true };
+type ActivityRoute = InspectionRoute & Pick<CityWalk, 'stops' | 'facing'> & { benchRest?: true; noticeRead?: true; theatreWalk?: true; supplyDelivery?: true };
 type ResidentRow = { id: SharedPilotResidentId; place: SharedPilotPlaceId };
 type MovementEventRow = {
   seq: number;
@@ -605,7 +606,7 @@ export class SharedPilotStore {
       if (!move || move.completed_at === null || move.started_at < since || move.destination !== where) return;
       const target = toWalk(move).points.at(-1);
       return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
-    });
+    }, (who, tripId) => this.completedTripAt(who, tripId));
     const restChanged = advanceRests(social.life?.routines, at);
     if (meetingChanged || lifeChanged || hobbyChanged || restChanged) this.saveSocial(social);
     const survey = this.readSurvey();
@@ -853,8 +854,8 @@ export class SharedPilotStore {
 
   private beginMove(actor: SharedPilotResidentId, requestId: string, place: SharedPilotPlaceId, at: number,
     target: Parameters<typeof planCityWalk>[1], name?: string,
-    activity?: Pick<ActivityRoute, 'worksInspection' | 'worksBrief' | 'benchRest' | 'noticeRead'>) {
-    const { last, count } = this.requireMovementSlot(actor, at);
+    activity?: Pick<ActivityRoute, 'worksInspection' | 'worksBrief' | 'benchRest' | 'noticeRead' | 'supplyDelivery'>) {
+    const { last, count } = this.requireMovementSlot(actor, at, activity?.supplyDelivery);
     const resident = this.db.prepare('SELECT id,place FROM shared_pilot_residents WHERE id=?').get(actor) as unknown as ResidentRow;
     const route = planCityWalk(last ? positionOnWalk(toWalk(last), at) : initialPosition(actor, resident.place), target);
     if (!route) throw new SharedPilotError('UNREACHABLE', 'No surveyed route to this pilot place.');
@@ -867,8 +868,14 @@ export class SharedPilotStore {
     return arrivesAt;
   }
 
-  private requireMovementSlot(actor: SharedPilotResidentId, at: number) {
+  private completedTripAt(actor: SharedPilotResidentId, tripId: string) {
+    const movement = this.lastMove(actor);
+    return movement?.request_id === tripId ? movement.completed_at ?? undefined : undefined;
+  }
+
+  private requireMovementSlot(actor: SharedPilotResidentId, at: number, supplyTrip = false) {
     const { life } = this.readSocial();
+    if (!supplyTrip && deliveryOpen(life?.supplyDeliveries?.[actor], at)) throw new SharedPilotError('BUSY', '请先完成补货委托。');
     if (marketOccupied(life?.marketVisits?.[actor], at)) throw new SharedPilotError('BUSY', '请先在市集领取补给或离开市集。');
     if ((life?.routines?.[actor]?.restUntil ?? 0) > at) throw new SharedPilotError('BUSY', '居民正在休息。');
     if (hobbyOccupied(life?.hobbies, actor, at)) throw new SharedPilotError('BUSY', '居民正在参加兴趣活动。');
@@ -1358,7 +1365,7 @@ export class SharedPilotStore {
       const last = this.lastMove(actor);
       if ((booked && isLegacyResident(actor)) || last?.completed_at === null || activeShift(social.life, actor, at) || activeOuting(social.life, actor, at)
         || hobbyOccupied(social.life?.hobbies, actor, at) || (social.life?.routines?.[actor]?.restUntil ?? 0) > at
-        || marketOccupied(social.life?.marketVisits?.[actor], at)
+        || marketOccupied(social.life?.marketVisits?.[actor], at) || deliveryOpen(social.life?.supplyDeliveries?.[actor], at)
         || this.coffee.active(actor, at) || this.coffee.sipping(actor, at) || this.fishing.active(at, actor)
         || this.claimedWorksGoal(actor) || inspections.some(visit => visit.residentId === actor)) return false;
       if (!last) return true;
@@ -1376,10 +1383,7 @@ export class SharedPilotStore {
     const marketPoint = CITY_MAP.places.find(place => place.id === 'market')?.position;
     return {
       marketDistance: (who: SharedPilotResidentId) => marketPoint ? localDistance(positions.get(who)!, marketPoint) : Infinity,
-      completedTrip: (who: SharedPilotResidentId, tripId: string) => {
-        const movement = this.lastMove(who);
-        return movement?.request_id === tripId && movement.completed_at !== null && movement.completed_at <= at;
-      },
+      completedTrip: (who: SharedPilotResidentId, tripId: string) => (this.completedTripAt(who, tripId) ?? Infinity) <= at,
       free: Object.fromEntries(residents.map(row => [row.residentId, free(row.residentId)])),
       peers: residents.map(row => row.residentId), meetingGroup,
       distanceTo: (who: SharedPilotResidentId, target: CityPoint) => localDistance(positions.get(who)!, target),
@@ -1456,6 +1460,13 @@ export class SharedPilotStore {
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
         const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
+          supplyTrip: target => {
+            const tripId = randomUUID();
+            const destination = target === 'pier' ? 'pier' : 'cafe';
+            const label = target === 'pier' ? '前往北岸码头提货' : '把货送往街角市集';
+            const arrivesAt = this.beginMove(actor, tripId, destination, at, { place: target }, label, { supplyDelivery: true });
+            return { tripId, arrivesAt };
+          },
           marketTrip: () => {
             const tripId = randomUUID();
             const arrivesAt = this.beginMove(actor, tripId, 'cafe', at, { place: 'market' }, '前往街角市集领补给');
