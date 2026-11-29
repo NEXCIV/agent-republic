@@ -64,7 +64,7 @@
 .form { display: grid; gap: 12px; }
 .intro { color: var(--muted); font-size: .9375rem; line-height: 1.6; margin: 0; }
 .field { display: grid; min-width: 0; gap: 7px; font: inherit; font-size: .875rem; color: var(--ink); letter-spacing: 0; text-transform: none; }
-.field input {
+.field input, .field select {
   min-width: 0; width: 100%; min-height: 44px; padding: 8px 12px;
   border: 1px solid var(--line); border-radius: 5px; background: #212428; color: var(--ink); font: inherit;
 }

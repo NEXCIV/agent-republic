@@ -316,7 +316,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 setPanel(panel === 'hobbies' ? null : 'hobbies');
                 setSelection(null);
                 world.current?.select(null);
-              }}>兴趣与活动</button></div>
+              }}>兴趣与活动{lifeProps?.own.hobbyMeetups.pending ? ' · 有约定' : ''}</button></div>
               {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
                 <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
               <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'} />
@@ -366,8 +366,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {lifeProps && selectedResident && ownResident && selectedResident !== ownResident && <ResidentSocialPanel
           key={selectedResident} {...lifeProps} names={residentNames} peer={selectedResident} />}
       </CityExplorer>
-      {lifeProps && <aside id="shared-city-hobbies" className={styles.journal} hidden={panel !== 'hobbies'}>
-        <HobbyPanel hobby={lifeProps.own.hobby} at={lifeProps.at} connected={lifeProps.connected}
+      {lifeProps && ownResident && <aside id="shared-city-hobbies" className={styles.journal} hidden={panel !== 'hobbies'}>
+        <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />
       </aside>}
       {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}

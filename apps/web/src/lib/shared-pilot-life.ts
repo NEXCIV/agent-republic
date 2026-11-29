@@ -2,7 +2,8 @@ import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveReque
 import { z } from 'zod';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { CITY_PLACES } from './city-movement';
-import { hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyState } from './shared-pilot-hobbies';
+import { emptyHobbies, hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
+import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';
 import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
 export const CITY_JOBS = {
@@ -35,6 +36,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('socialReply'), requestId, offerId: z.string().uuid(), decision: z.enum(['accept', 'decline']) }).strict(),
   peerTalkSchema,
   ...hobbyActions,
+  ...hobbyMeetupActions,
 ]);
 export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
@@ -60,10 +62,11 @@ export type LifeState = {
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
   hobbies?: HobbyState;
+  hobbyMeetups?: MeetupState;
   socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
 };
 type PairContext = { canTalk: boolean; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
-export type LifeContext = { free: Record<string, boolean>; peers: Resident[]; meetingGroup: number | undefined; pair: (actor: Resident, peer: Resident) => PairContext };
+export type LifeContext = { distanceTo?: (who: Resident, point: import('./cafe-geometry').CityPoint) => number; free: Record<string, boolean>; peers: Resident[]; meetingGroup: number | undefined; pair: (actor: Resident, peer: Resident) => PairContext };
 export const CITY_SOCIAL_RANGE = 12;
 const SOCIAL_WAIT = 60_000;
 const PLAYER_INVITE_WAIT = 24 * 60 * 60_000;
@@ -102,6 +105,23 @@ export function emptyLife(): LifeState {
 }
 
 export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
+const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[who]?.shift?.endsAt ?? 0, life.hobbies?.profiles[who]?.activity?.endsAt ?? 0);
+function ownMeetups(life: LifeState, actor: Resident, now: number, context: LifeContext) {
+  return meetupView(life.hobbyMeetups, life.hobbies, actor, now, Boolean(context.free[actor]), context.peers, who => availableAt(life,who), context.distanceTo);
+}
+
+export function settleHobbyMeetups(life: LifeState, at: number, arrived: (who: Resident, trip: string) => number | undefined) {
+  if (!life.hobbyMeetups?.plans.length) return false;
+  return advanceMeetups(life.hobbyMeetups, life.hobbies ??= emptyHobbies(), at, arrived, (from,to,success,missed) => {
+    if (success) changeRelationship(life, from, to, 'invite');
+    else if (missed.length === 1) {
+      const absent = missed[0]!;
+      const relationship = bond(life, from === absent ? to : from, absent);
+      relationship.trust = bounded(relationship.trust - 2);
+      relationship.tension = bounded(relationship.tension + 2);
+    }
+  });
+}
 export const activeOuting = (life: LifeState | undefined, id: Resident, at: number) => life?.offers.some(offer =>
   offer.status === 'meeting' && (offer.from === id || offer.to === id) && (offer.meetAt ?? 0) > at) ?? false;
 
@@ -214,7 +234,8 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
 }
 
 type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
-  help: () => void; meet: (peer: Resident, group: number) => number; newId: () => string; hobby: (action: HobbyCommand) => void };
+  help: () => void; meet: (peer: Resident, group: number) => number; newId: () => string; hobby: (action: HobbyCommand) => void;
+  goToHobby: (destination: HobbyDestination) => string };
 export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
@@ -232,6 +253,16 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
   const career = life.careers[actor]!;
   const baseEvent = { residentId: actor, happenedAt: at };
   switch (action.action) {
+    case 'inviteHobby':
+    case 'replyHobby':
+    case 'attendHobby': {
+      const view = ownMeetups(life, actor, at, context);
+      const id = applyMeetup(life.hobbyMeetups ??= emptyMeetups(), actor, action, view, at,
+        who => availableAt(life,who), effects.newId, effects.goToHobby);
+      if (!id) throw new LifeActionError('CONFLICT', '当前没有这项兴趣邀约选择，请重新观察同伴、时间和班次。');
+      receipt.offerId = id;
+      break;
+    }
     case 'setHobby':
     case 'startHobby':
       effects.hobby(action);
@@ -371,7 +402,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   return { ...dialogueView(life.dialogues, actor, neighbors, at), ...lifeOptions(life, actor, at, context, input),
     freeToTravel: Boolean(context.free[actor]), experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
-    hobby: ownHobby(life.hobbies, actor, at, Boolean(context.free[actor])),
+    hobby: ownHobby(life.hobbies, actor, at, Boolean(context.free[actor])), hobbyMeetups: ownMeetups(life, actor, at, context),
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };

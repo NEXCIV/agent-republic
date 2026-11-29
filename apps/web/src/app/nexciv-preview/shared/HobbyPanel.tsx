@@ -1,10 +1,13 @@
 'use client';
 
+import Image from 'next/image';
+import type { MeetupView } from '../../../lib/shared-pilot-hobby-meetups';
+import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
 import { useRef, useState } from 'react';
 import type { HobbyCommand, OwnHobbyView } from '../../../lib/shared-pilot-hobbies';
 import styles from './shared.module.css';
 
-type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'];
+type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'] | MeetupView['options'][number]['command'];
 type HobbyKind = NonNullable<OwnHobbyView['preference']>;
 
 const interestLabels = { photo: '城市摄影', run: '城市跑步' } satisfies Record<HobbyKind, string>;
@@ -19,7 +22,15 @@ function runSummary(metres?: number, durationMs?: number) {
   return [distance, duration].filter(Boolean).join(' · ');
 }
 
-export function HobbyPanel({ hobby, at, connected, onFollow }: { hobby: OwnHobbyView; at: number; connected: boolean; onFollow?: () => void }) {
+const planStatus = { invited: '等待回应', agreed: '已约定', active: '正在同行', completed: '共同完成', declined: '已婉拒', missed: '已错过' };
+export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFollow }: {
+  hobby: OwnHobbyView; meetups: MeetupView; names: Record<string,string>; actor: string; at: number; connected: boolean; onFollow?: () => void;
+}) {
+  const [selected, setSelected] = useState('');
+  const invites = meetups.options.flatMap(option => option.command.action === 'inviteHobby' ? [{ ...option, command: option.command,
+    key: option.command.target + '/' + option.command.outing }] : []);
+  const invitation = invites.find(item => item.key === selected) ?? invites[0];
+  const responses = meetups.options.filter(option => option.command.action !== 'inviteHobby');
   const sending = useRef(false);
   const retry = useRef<{ key: string; id: string } | null>(null);
   const [pending, setPending] = useState(false);
@@ -55,7 +66,8 @@ export function HobbyPanel({ hobby, at, connected, onFollow }: { hobby: OwnHobby
       }
       retry.current = null;
       setLastAcceptedAt(result.acceptedAt);
-      setMessage({ text: command.action === 'setHobby' ? '兴趣设置已保存。' : command.withNpc ? '已发出邀请。' : '已安排活动。' });
+      setMessage({ text: command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
+        ? '已发出邀请。' : command.action === 'replyHobby' ? '已记录回应。' : '已安排活动。' });
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : '连接中断，请重试。', error: true });
     } finally {
@@ -68,7 +80,7 @@ export function HobbyPanel({ hobby, at, connected, onFollow }: { hobby: OwnHobby
     <h3>兴趣与活动</h3>
     <div className={styles.hobbyPreferences} role="group" aria-label="选择兴趣">
       {interestChoices.map(kind => <button key={kind} type="button" aria-pressed={preference === kind}
-        disabled={locked || preference === kind} onClick={() => void submit({ action: 'setHobby', hobby: kind, auto: hobby.auto })}>
+        disabled={locked || preference === kind} onClick={() => void submit({ action: 'setHobby', hobby: kind, auto: preference ? hobby.auto : true })}>
         {interestLabels[kind]}
       </button>)}
     </div>
@@ -77,11 +89,39 @@ export function HobbyPanel({ hobby, at, connected, onFollow }: { hobby: OwnHobby
       自主安排 <span>{hobby.auto ? '已开启' : '已关闭'}</span>
     </button>}
     {message && <p className={message.error ? styles.cafeError : styles.lifeMeta} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {preference && <p className={styles.lifeMeta}>{preference === 'photo'
+      ? '摄影足迹 · ' + hobby.progress.sites.length + '/3 个地点 · 已收集 ' + hobby.progress.photos + ' 张明信片'
+      : '跑步足迹 · ' + hobby.progress.routes.length + '/2 条路线 · 累计 ' + Math.round(hobby.progress.metres) + ' 米'}</p>}
+    {(preference || meetups.plans.length > 0) && <section className={styles.lifeCard} aria-label="同伴邀约">
+      <h4>同伴邀约</h4>
+      {invitation && <><label>同伴与地点
+        <select value={invitation.key} onChange={event => setSelected(event.target.value)}>
+          {invites.map(item => <option key={item.key} value={item.key}>{names[item.command.target]} · {OUTINGS[item.command.outing].label}</option>)}
+        </select></label>
+        <small>{invitation.reason}</small><button type="button" disabled={locked} onClick={() => void submit(invitation.command)}>发出邀约</button></>}
+      {!invitation && !meetups.plans.length && <small>在城里遇见兴趣相同、能接邀约的居民后，可以约对方同行。</small>}
+      {meetups.plans.slice(-3).reverse().map(plan => {
+        const peer = plan.from === actor ? plan.to : plan.from;
+        return <div key={plan.id} className={styles.hobbyPlan}>
+          <strong>{names[peer]} · {OUTINGS[plan.outing].label}</strong>
+          <span>{plan.status === 'missed' && plan.agreedAt === undefined ? '到期未回应' : planStatus[plan.status]}{plan.rescheduledBy && ' · 已改约'}</span>
+          <small>{recordTime.format(plan.scheduledAt)}{plan.status === 'invited' ? ' · 等待' + (plan.replyFrom === actor ? '你' : names[peer]) + '回应' : ''}</small>
+          <small>{names[plan.from]}发起{plan.rescheduledBy && ' · ' + names[plan.rescheduledBy] + '提出改约'}</small>
+          {plan.status === 'missed' && plan.agreedAt !== undefined && <small>未到场 · {[plan.from,plan.to]
+            .filter(id => plan.attended[id] === undefined).map(id => names[id]).join('、') || '双方未同时在场'}</small>}
+          <small>{plan.invitationReason}{plan.replyReason && plan.replyReason !== plan.invitationReason ? ' · ' + plan.replyReason : ''}</small>
+        </div>;
+      })}
+      {responses.map(option => <button key={option.label} type="button" disabled={locked} title={option.reason}
+        onClick={() => void submit(option.command)}>{option.label}</button>)}
+      {Object.entries(meetups.memories).map(([peer,memory]) => memory && <small key={peer}>与{names[peer]}同行 {memory.completed} 次 · 改约 {memory.rearranged} 次 · 对方未到 {memory.missedByPeer} 次{Boolean(memory.missedBySelf) && ' · 自己未到 ' + memory.missedBySelf + ' 次'}</small>)}
+    </section>}
     {activity
       ? <div className={styles.lifeCard} data-hobby-stage={activity.stage}>
         <strong>{activity.label}</strong>
         <p role="status">{activity.stage === 'inviting' ? `等待${companion}回应` : activity.stage === 'travelling' ? '正在前往活动地点'
           : activity.hobby === 'photo' ? '正在取景' : '正在完成路线'}</p>
+        {activity.peer && <small>同行 · {names[activity.peer]}</small>}
         {activity.npc && activity.stage !== 'inviting' && <small>同行 · {companion}</small>}
         {progress && <progress aria-label="活动进度" {...progress} />}
         {onFollow && activity.stage !== 'inviting' && <button type="button" onClick={onFollow}>跟看活动</button>}
@@ -107,8 +147,11 @@ export function HobbyPanel({ hobby, at, connected, onFollow }: { hobby: OwnHobby
           <strong>{record.label}</strong>
           <small>{[
             record.hobby === 'photo' ? '取景纪念卡' : runSummary(record.metres, record.durationMs) || '跑步记录',
-            record.npc ? `与${companion}同行` : '独自完成',
+            record.peer ? '与' + names[record.peer] + '同行' : record.npc ? `与${companion}同行` : '独自完成',
           ].join(' · ')}</small>
+          {record.hobby === 'photo' && record.site && <details className={styles.postcard}><summary>查看地点明信片</summary>
+            <Image unoptimized width={640} height={360} src={'/nexciv-walk/postcards/' + record.site + '.webp'} alt={record.label + '的城市场景'} />
+          </details>}
           <time dateTime={new Date(record.completedAt).toISOString()}>{recordTime.format(record.completedAt)}</time>
         </li>)}
       </ol>

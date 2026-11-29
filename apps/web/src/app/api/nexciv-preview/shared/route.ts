@@ -21,7 +21,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 27;
+const PILOT_RUNTIME_VERSION = 28;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -177,11 +177,12 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
   if (!config.profileResidents.length) return json({ error: '本机试玩名额已分配给测试 Agent。' }, 409);
   if (body.action === 'claim') {
     const name = typeof body.name === 'string' ? body.name.normalize('NFC').trim() : '';
-    const { avatar } = body;
-    if (Object.keys(body).length !== 3 || !SHARED_PILOT_NAME.test(name) || !isSharedPilotAvatar(avatar)) {
+    const { avatar, hobby } = body;
+    if (Object.keys(body).some(k => !['action','name','avatar','hobby'].includes(k)) ||
+      (hobby !== undefined && hobby !== 'photo' && hobby !== 'run') || !SHARED_PILOT_NAME.test(name) || !isSharedPilotAvatar(avatar)) {
       return json({ error: '请填写角色名并选择外观。' }, 400);
     }
-    const { session: claimedSession, ...view } = pilot.claimProfile({ name, avatar }, config.profileResidents, session);
+    const { session: claimedSession, ...view } = pilot.claimProfile({ name, avatar, hobby }, config.profileResidents, session);
     return withProfileCookie(request, json({ ...view, ...pilot.modelProfile(view.profile.residentId),
       mcpScript: path.resolve(process.cwd(), '../../scripts/nexciv-shared-mcp.mjs') }, 201), claimedSession);
   }

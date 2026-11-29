@@ -214,7 +214,7 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   const hobby = observation.lifeSelf.hobby;
   if (hobby.activity) return [{ id: 'wait', label: '继续当前兴趣活动' }];
   const hobbyChoices = hobby.auto ? hobby.options.filter(option => !option.reason).map(({ label, command }) => ({
-    id: `hobby:${command.hobby}:${command.site ?? 'plaza'}:${command.withNpc ? 'guide' : 'solo'}`,
+    id: `hobby:${command.hobby}:${command.site ?? command.route ?? 'plaza'}:${command.withNpc ? 'guide' : 'solo'}`,
     label, command: { ...command, requestId: randomUUID() },
   })) : [];
   const first = observation.firstExploration;
@@ -369,6 +369,11 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
   const choices = availableModelChoices(observation, canAskCafe);
+  for (const { command, label, reason } of observation.lifeSelf.hobbyMeetups?.options ?? []) {
+    const key = command.action === 'inviteHobby' ? command.target + ':' + command.outing
+      : command.offerId + ':' + command.revision + (command.action === 'replyHobby' ? ':' + command.decision : '');
+    choices.push({ id: command.action + ':' + key, label: label + ' · ' + reason, command: { ...command, requestId: randomUUID() } });
+  }
   const self = observation.viewerResidentId;
   for (const peer of observation.lifeSelf.dialogueActions) {
     const name = observation.profiles.find(p => p.residentId === peer.target)?.name ?? peer.target;
@@ -447,7 +452,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       conversations: observation.lifeSelf.conversations.slice(-12), plans: observation.lifeSelf.plans.slice(-8),
       hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
-        guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
+        goals: observation.lifeSelf.hobby.progress, meetups: observation.lifeSelf.hobbyMeetups?.plans.slice(-4), peers: observation.lifeSelf.hobbyMeetups?.memories, guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
     nearby: observation.nearby,
@@ -472,6 +477,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
       'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
       'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
+      'For a hobby, consider unfinished personal goals, the other resident, your shifts and past experiences. Make your own choice whether to invite, accept, counteroffer or decline. After agreement you must choose to attend. An invitation alone is not a shared accomplishment.',
       'When fishing, decide from current ripples, how recent they are, and what you have already caught. The pier patrol report, when fresh, is another observed clue. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },
     { role: 'user', content: JSON.stringify(data) },

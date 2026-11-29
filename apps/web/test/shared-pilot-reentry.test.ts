@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { expect, it, vi } from 'vitest';
 import { GET, POST } from '../src/app/api/nexciv-preview/shared/route';
+import { emptyHobbies, selectInterest } from '../src/lib/shared-pilot-hobbies';
+import { emptyMeetups, meetupView, rememberEncounter } from '../src/lib/shared-pilot-hobby-meetups';
 import * as model from '../src/lib/shared-pilot-model';
 import type { SharedPilotRuntime } from '../src/lib/shared-pilot-runtime';
 
@@ -42,8 +44,8 @@ function city() {
     change, get, agent, restart, file: join(directory, 'city.sqlite'),
     advanceTo(time: number) { now = time; },
     tick() { globalPilot.nexcivSharedPilot?.runtime.tick(); },
-    async claim(name: string, avatar: string) {
-      const response = await change({ action: 'claim', name, avatar });
+    async claim(name: string, avatar: string, hobby?: 'photo' | 'run') {
+      const response = await change({ action: 'claim', name, avatar, ...(hobby && { hobby }) });
       expect(response.status).toBe(201);
       const body = await response.json();
       expect(body.recoveryCode).toMatch(returnPattern);
@@ -63,6 +65,191 @@ function cookieFrom(response: Response) {
   expect(header).toMatch(/HttpOnly.*SameSite=strict/i);
   return header!.split(';')[0]!;
 }
+
+sqliteTest('registers optional interests, requires an actual nearby player and rejects self-authored acceptances', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('陶言', 'researcher', 'photo');
+    const b = await t.claim('格桑', 'builder', 'run');
+    expect((await t.get(a.cookie)).ownLife.hobby.preference).toBe('photo');
+    expect((await t.get(b.cookie)).ownLife.hobby.preference).toBe('run');
+    const invite = { action: 'inviteHobby', target: '02', outing: 'pier-photo', requestId: randomUUID() };
+    expect((await t.change(invite, a.cookie)).ok).toBe(false);
+    const c = await t.claim('邻居', 'service', 'photo');
+    const sent = await t.change({ ...invite, target: 'P3' }, a.cookie);
+    expect(sent.status).toBe(200);
+    const { offerId } = await sent.json();
+    const reply = { action: 'replyHobby', offerId, revision: 1, decision: 'accept', requestId: randomUUID() };
+    expect((await t.change(reply, a.cookie)).ok).toBe(false);
+    expect((await t.change(reply, b.cookie)).ok).toBe(false);
+    expect((await t.change({ action: 'setHobby', hobby: 'run', auto: true, requestId: randomUUID() }, c.cookie)).ok).toBe(true);
+    const changed = (await t.get(c.cookie)).ownLife.hobbyMeetups.options.find((o: { preferred: boolean }) => o.preferred);
+    expect(changed.command).toMatchObject({ action: 'replyHobby', decision: 'decline' });
+    expect((await t.change({ ...changed.command, requestId: randomUUID() }, c.cookie)).ok).toBe(true);
+    t.restart();
+    const view = (await t.get(a.cookie)).ownLife;
+    expect(view.hobbyMeetups.plans[0].status).toBe('declined');
+    expect(view.hobbyMeetups.memories).toEqual({});
+    expect(view.hobby.records).toEqual([]);
+    expect(JSON.stringify((await t.get(b.cookie)).ownLife)).not.toContain(offerId);
+  } finally { t.close(); }
+});
+
+sqliteTest('two new residents independently choose a first photo site and running route', async () => {
+  const t = city();
+  try {
+    const photographer = await t.claim('海桐', 'service', 'photo');
+    const runner = await t.claim('向野', 'builder', 'run');
+    t.tick();
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife.hobby;
+    const photo = (await own(photographer.cookie)).activity;
+    const run = (await own(runner.cookie)).activity;
+    expect(photo).toMatchObject({ site: 'pier', hobby: 'photo' });
+    expect(run).toMatchObject({ route: 'plaza', hobby: 'run' });
+    t.advanceTo(Math.max(photo.endsAt, run.endsAt));
+    t.restart();
+    expect((await own(photographer.cookie)).progress).toMatchObject({ sites: ['pier'], photos: 1, runs: 0 });
+    expect((await own(runner.cookie)).progress).toMatchObject({ routes: ['plaza'], runs: 1, photos: 0 });
+    expect((await own(runner.cookie)).records[0].metres).toBeGreaterThan(0);
+  } finally { t.close(); }
+});
+
+sqliteTest('two independently ticking residents discover a peer, invite, accept, travel and photograph together', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('川云', 'service', 'photo');
+    const b = await t.claim('立夏', 'technician', 'photo');
+    let time = (await t.get()).serverTime;
+    let status = '';
+    for (let step = 0; step < 150 && status !== 'completed'; step++) {
+      t.advanceTo(time);
+      t.tick();
+      const world = await t.get(a.cookie);
+      status = world.ownLife.hobbyMeetups.plans.at(-1)?.status ?? '';
+      time += 6_000;
+    }
+    const first = (await t.get(a.cookie)).ownLife;
+    expect(status, JSON.stringify(first.hobbyMeetups.plans)).toBe('completed');
+    expect(first.hobby.records.map((r: { peer?: string }) => r.peer)).toContain('02');
+    expect((await t.get(b.cookie)).ownLife.hobbyMeetups.memories['01'].completed).toBe(1);
+  } finally { t.close(); }
+});
+
+it('chooses a partner from real contacts by availability and previous cooperation', () => {
+  const state = emptyMeetups();
+  const hobbies = emptyHobbies();
+  const roster = ['P3','02','01'] as const;
+  for (const id of roster) selectInterest(hobbies, id, 'photo', true);
+  rememberEncounter(state, 'P3', '01');
+  rememberEncounter(state, 'P3', '02');
+  const preferredTarget = () => {
+    const choice = meetupView(state, hobbies, 'P3', 100_000, true, [...roster], id => id === '01' ? 110_000 : 0)
+      .options[0]?.command;
+    return choice?.action === 'inviteHobby' && choice.target;
+  };
+  expect(preferredTarget()).toBe('02');
+  const lakeside = meetupView(state, hobbies, 'P3', 100_000, true, [...roster], () => 0,
+    (_id, point) => Math.hypot(point[0] - 71, point[2] + 184));
+  expect(lakeside.options[0]?.command).toMatchObject({ outing: 'pier-photo' });
+  state.memories.P3 = { '01': { completed: 1, missedByPeer: 0, rearranged: 0, lastAt: 80_000 } };
+  expect(preferredTarget()).toBe('01');
+  state.memories.P3['01']!.missedByPeer = 1;
+  expect(preferredTarget()).toBe('02');
+});
+
+type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
+for (const variant of [
+  { names: ['初晴', '望舒'], hobby: 'photo', outing: 'plaza-photo', job: 'market' },
+  { names: ['麦冬', '小满'], hobby: 'run', outing: 'shore-run', job: 'pier' },
+] as const) sqliteTest('replays the same two-player city with and without a shift: ' + variant.outing, async () => {
+  const t = city();
+  try {
+    const a = await t.claim(variant.names[0], 'creator-male', variant.hobby);
+    const b = await t.claim(variant.names[1], 'builder');
+    const send = async (cookie: string, command: object) => {
+      const r = await t.change({ requestId: randomUUID(), ...command }, cookie);
+      const data = await r.json();
+      expect(r.status, JSON.stringify(data)).toBe(200);
+      return data;
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const plans = async (cookie: string): Promise<InvitationView> => (await own(cookie)).hobbyMeetups;
+    await send(b.cookie, { action: 'setHobby', hobby: variant.hobby, auto: false });
+    const key = (await (await t.change({ action: 'issue' }, b.cookie)).json()).key;
+    const arrival = await t.agent(key, { action: 'moveTo', requestId: randomUUID(), destination: { place: 'plaza' } });
+    expect(arrival.ok).toBe(true);
+    const start = (await arrival.json()).arrivesAt;
+    t.advanceTo(start);
+    expect((await plans(a.cookie)).options.some(o => o.command.action === 'inviteHobby' && o.command.target === '02')).toBe(true);
+    t.restart();
+    const baseline = readFileSync(t.file);
+    for (const shift of [false,true]) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(start);
+      const { offerId } = await send(a.cookie, { action: 'inviteHobby', target: '02', outing: variant.outing });
+      if (shift) {
+        await send(b.cookie, { action: 'applyJob', jobId: variant.job });
+        await send(b.cookie, { action: 'startShift' });
+      }
+      const suggestion = (await plans(b.cookie)).options.find(o => o.preferred)!;
+      expect(suggestion.command).toMatchObject({ action: 'replyHobby', decision: shift ? 'later' : 'accept', offerId });
+      const available = model.modelChoices(await (await t.agent(key)).json());
+      expect(available.some(choice => choice.command?.action === 'replyHobby')).toBe(true);
+      if (shift) {
+        await send(b.cookie, suggestion.command);
+        const counter = await plans(a.cookie);
+        expect(counter.plans[0]).toMatchObject({ replyFrom: '01', revision: 2, status: 'invited', rescheduledBy: '02' });
+        expect(counter.plans[0]!.scheduledAt).toBeGreaterThan(start);
+        expect((await plans(b.cookie)).options).toEqual([]);
+        await send(a.cookie, counter.options.find(o => o.preferred)!.command);
+        t.advanceTo(counter.plans[0]!.scheduledAt);
+      } else {
+        const noteId = randomUUID();
+        const note = await t.change({ action: 'submitPlayerNote', noteId, text: '如果方便就和对方一起去。' }, b.cookie);
+        expect(note.ok).toBe(true);
+        const adoption = { action: 'resolvePlayerNote', decision: 'adopted', noteId, reason: '今天有空，想一起出门。',
+          activity: { ...suggestion.command, requestId: randomUUID() } };
+        expect((await t.agent(key, adoption)).ok).toBe(true);
+        expect((await t.agent(key, adoption)).ok).toBe(true);
+        expect((await t.get(b.cookie)).ownNotes[0].status).toBe('adopted');
+        expect(JSON.stringify(await t.get(a.cookie))).not.toContain(noteId);
+      }
+      const agreed = (await plans(a.cookie)).plans[0]!;
+      expect(agreed.status).toBe('agreed');
+      expect((await own(a.cookie)).hobby.records).toHaveLength(0);
+      const attend = { action: 'attendHobby', revision: agreed.revision, offerId };
+      await send(a.cookie, attend);
+      if (!shift) await send(b.cookie, attend);
+      const view = await t.get(a.cookie);
+      const arrivals = view.residents.flatMap((r: { movement?: { arrivesAt: number } }) => r.movement ? [r.movement.arrivesAt] : []);
+      t.advanceTo(Math.max(...arrivals));
+      if (shift) {
+        expect((await plans(a.cookie)).plans[0]!.status).toBe('agreed');
+        t.advanceTo(agreed.deadline + 1);
+      } else {
+        const active = (await plans(a.cookie)).plans[0]!;
+        expect(active.status).toBe('active');
+        expect((await own(a.cookie)).hobby.activity.point).not.toEqual((await own(b.cookie)).hobby.activity.point);
+        t.advanceTo(active.endsAt!);
+      }
+      t.restart();
+      const after = await plans(a.cookie);
+      expect(after.plans[0]!.status).toBe(shift ? 'missed' : 'completed');
+      expect(after.memories['02']).toMatchObject({ completed: shift ? 0 : 1, missedByPeer: shift ? 1 : 0, rearranged: shift ? 1 : 0 });
+      expect((await own(a.cookie)).hobby.records).toHaveLength(shift ? 0 : 1);
+      if (!shift) {
+        expect((await own(a.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '02' });
+        expect((await own(b.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '01' });
+      }
+      t.advanceTo(after.plans[0]!.closedAt! + 61_000);
+      await send(b.cookie, { action: 'inviteHobby', target: '01', outing: variant.outing });
+      const again = (await plans(a.cookie)).options.find(o => o.preferred)!;
+      expect(again.command).toMatchObject({ decision: shift ? 'later' : 'accept' });
+      expect(again.reason).toContain(shift ? '未到' : '完成过');
+    }
+  } finally { t.close(); }
+});
 
 sqliteTest('rejects anonymous, cross-origin, and resident-selection attempts during account recovery', async () => {
   const test = city();

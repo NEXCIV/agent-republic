@@ -15,7 +15,7 @@ import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
-import { chooseAutonomousHobby } from './shared-pilot-hobbies';
+import { chooseAutonomousHobby, type Hobby } from './shared-pilot-hobbies';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -142,7 +142,7 @@ export class SharedPilotRuntime {
     this.start();
     return receipt;
   }
-  claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'>, profileResidents: readonly SharedPilotResidentId[], session: string) {
+  claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby }, profileResidents: readonly SharedPilotResidentId[], session: string) {
     const claimed = this.store.claim(profile, profileResidents, session);
     const { residentId } = claimed.profile;
     if (!this.connections.some(c => c.residentId === residentId)) {
@@ -221,6 +221,9 @@ export class SharedPilotRuntime {
       case 'socialOffer':
       case 'socialReply':
       case 'setHobby':
+      case 'inviteHobby':
+      case 'replyHobby':
+      case 'attendHobby':
       case 'startHobby':
         return this.store.lifeAction(token, command);
       case 'resolvePlayerNote':
@@ -407,7 +410,9 @@ export class SharedPilotRuntime {
       if (!autoHobbies.has(residentId) || this.modelRuns.has(residentId)
         || this.modelProfile(residentId).mcpConnected) continue;
       const observation = this.observeConnection(connection);
-      const command = chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime);
+      const meetups = observation.lifeSelf.hobbyMeetups;
+      const command = meetups.options.find(option => option.preferred)?.command ??
+        (meetups.pending ? undefined : chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime));
       if (!command) continue;
       try {
         this.store.lifeAction(token, { ...command, requestId: randomUUID() });

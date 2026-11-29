@@ -36,6 +36,7 @@ export function JoinCity() {
   const [mode, setMode] = useState<ConnectionMode | null>(null);
   const [autoEnter, setAutoEnter] = useState<ConnectionMode | null>(null);
   const [name, setName] = useState('');
+  const [hobby, setHobby] = useState('');
   const [avatar, setAvatar] = useState<SharedPilotAvatar>('citizen');
   const [restoring, setRestoring] = useState(false);
   const [returnInput, setReturnInput] = useState('');
@@ -107,7 +108,7 @@ export function JoinCity() {
     try {
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(action === 'claim' ? { action, name, avatar }
+        body: JSON.stringify(action === 'claim' ? { action, name, avatar, ...(hobby && { hobby }) }
           : action === 'restore' ? { action, recoveryCode: returnInput.trim() }
             : action === 'startModel' ? { action, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() } : { action }),
       });
@@ -236,6 +237,11 @@ export function JoinCity() {
       </fieldset>
       <label className={styles.field}>角色名
         <input name="name" autoComplete="off" maxLength={24} required disabled={pending} value={name} onChange={(event) => setName(event.target.value)} placeholder="给居民起个名字" />
+      </label>
+      <label className={styles.field}>初始兴趣
+        <select value={hobby} disabled={pending} onChange={event => setHobby(event.target.value)}>
+          <option value="">进城后再选</option><option value="photo">城市摄影</option><option value="run">城市跑步</option>
+        </select>
       </label>
       <button className={styles.primary} disabled={pending} type="submit">{pending ? '正在创建…' : '创建角色，下一步'}</button>
     </form>}

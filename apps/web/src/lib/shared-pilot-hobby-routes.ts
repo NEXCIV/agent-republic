@@ -1,5 +1,6 @@
 import type { SharedPilotPlaceId } from '@agent-republic/domain';
 import west from '../../public/nexciv-walk/west-route.json';
+import shore from '../../public/nexciv-walk/lakeshore-route.json';
 import { CAFE_STALL, type CityPoint } from './cafe-geometry';
 import { routeDistance } from './city-movement';
 
@@ -24,3 +25,20 @@ export const HOBBY_RUN_METRES = HOBBY_RUN_LOOP.reduce((metres, point, index, poi
 
 export const HOBBY_GUIDE_ORIGIN: CityPoint = [-13.317, 0.18, 22.244];
 export const HOBBY_GUIDE_RUN_START: CityPoint = [0.8, 0.207, 21.8];
+
+const waterfront = shore.points.slice(-84, -22).map(([x,y,z]): CityPoint => [x!,y!,z!]);
+const waterfrontLoop = [...waterfront, ...waterfront.slice(0,-1).reverse()];
+export const RUN_ROUTES = {
+  plaza: { label: '中央广场跑步', place: HOBBY_RUN_PLACE, points: HOBBY_RUN_LOOP, metres: HOBBY_RUN_METRES },
+  shore: { label: '北岸滨水折返跑', place: 'pier', points: waterfrontLoop,
+    metres: waterfrontLoop.slice(1).reduce((m, p, i) => m + routeDistance(waterfrontLoop[i]!, p), 0) },
+} as const;
+export type RunRoute = keyof typeof RUN_ROUTES;
+export const OUTINGS = {
+  'plaza-photo': { hobby: 'photo', site: 'plaza', label: HOBBY_PHOTO_SPOTS.plaza.label },
+  'cafe-photo': { hobby: 'photo', site: 'cafe', label: HOBBY_PHOTO_SPOTS.cafe.label },
+  'pier-photo': { hobby: 'photo', site: 'pier', label: HOBBY_PHOTO_SPOTS.pier.label },
+  'plaza-run': { hobby: 'run', route: 'plaza', label: RUN_ROUTES.plaza.label },
+  'shore-run': { hobby: 'run', route: 'shore', label: RUN_ROUTES.shore.label },
+} as const;
+export type Outing = keyof typeof OUTINGS;

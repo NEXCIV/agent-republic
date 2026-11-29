@@ -7,6 +7,10 @@ import { goFishingSchema } from './shared-pilot-fishing';
 import { inspectWorksSchema, WORKS_CHECKS } from './shared-pilot-works';
 import { benchRestSchema } from './shared-pilot-bench';
 
+import { hobbyActions } from './shared-pilot-hobbies';
+import { hobbyMeetupActions } from './shared-pilot-hobby-meetups';
+import { OUTINGS } from './shared-pilot-hobby-routes';
+
 export const NOTE_MAX_LENGTH = SHARED_PILOT_SPEECH_LIMIT;
 export const NOTE_LIFETIME_MS = 15 * 60_000;
 const noteId = sharedPilotMoveRequestSchema.shape.requestId;
@@ -16,7 +20,7 @@ export const submitPlayerNoteSchema = z.object({
 }).strict();
 
 export const noteActivitySchema = z.union([
-  sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema.options[0], orderCoffeeSchema, inspectWorksSchema, goFishingSchema, benchRestSchema,
+  sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema.options[0], orderCoffeeSchema, inspectWorksSchema, goFishingSchema, benchRestSchema, hobbyActions[1], ...hobbyMeetupActions,
 ]);
 const resolution = { action: z.literal('resolvePlayerNote'), noteId, reason: noteText };
 export const resolvePlayerNoteSchema = z.union([
@@ -44,6 +48,10 @@ export type PlayerNoteView = ReturnType<typeof playerNoteView>;
 
 export function noteActivityLabel(activity: NoteActivity) {
   switch (activity.action) {
+    case 'startHobby': return activity.hobby === 'photo' ? '出发取景' : '出发跑步';
+    case 'inviteHobby': return '邀请 ' + activity.target + ' 号 · ' + OUTINGS[activity.outing].label;
+    case 'replyHobby': return { accept: '接受兴趣邀约', later: '提出改约', decline: '婉拒兴趣邀约' }[activity.decision];
+    case 'attendHobby': return '出发赴约';
     case 'moveTo': return `前往${CITY_PLACES[activity.destination.place]}`;
     case 'invite': return `邀请 ${activity.target} 号到咖啡街见面`;
     case 'orderCoffee': return `点一杯${COFFEE_MENU[activity.drink]}`;
