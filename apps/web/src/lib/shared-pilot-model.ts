@@ -19,6 +19,7 @@ import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type Re
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES } from './shared-pilot-breakfast';
+import { HUNGER_THRESHOLD } from './shared-pilot-routine';
 import { MARKET_ITEMS } from './shared-pilot-workplaces';
 import { CITY_SOCIAL, type LifeAction } from './shared-pilot-life';
 import { workTaskId } from './shared-pilot-workplaces';
@@ -441,7 +442,8 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
       choices.push({ id: 'stall:open:' + minutes, label: '进货 ' + quantity + ' 份面包，售价 ' + price + ' 张，摆摊 ' + minutes + ' 分钟', command });
     }
   }
-  if (market?.canVisit && (observation.lifeSelf.routine?.energy ?? 100) <= 60) {
+  const needs = observation.lifeSelf.routine;
+  if (market?.canVisit && ((needs?.energy ?? 100) <= 60 || (needs?.hunger ?? 0) >= HUNGER_THRESHOLD)) {
     for (const item of market.affordableFoods) {
       choices.push({ id: 'market:go:' + item, label: '去市集买' + MARKET_ITEMS[item].label + ' · ' + MARKET_ITEMS[item].price + ' 张生活券',
         command: { action: 'goToMarket', requestId: randomUUID(), item } });
@@ -539,6 +541,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       supplyDelivery: observation.lifeSelf.delivery,
       lifeTickets: observation.lifeSelf.budget?.balance,
       routine: observation.lifeSelf.routine && { energy: observation.lifeSelf.routine.energy,
+        hunger: observation.lifeSelf.routine.hunger, mood: observation.lifeSelf.routine.mood,
         recent: observation.lifeSelf.routine.entries.slice(-5), next: observation.lifeSelf.routine.next?.label },
       hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
         goals: observation.lifeSelf.hobby.progress, meetups: observation.lifeSelf.hobbyMeetups?.plans.slice(-4), peers: observation.lifeSelf.hobbyMeetups?.memories, guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
@@ -570,8 +573,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'At a breakfast stall, buy only if you need food and the price is worth it. As the seller, compare sales, remaining stock, price and your last report when deciding whether to change the price, stay open or close.',
       'You may choose a substitute for a breakfast stall you are operating. Use the offered terms, time remaining and inventory. If you are looking at another resident’s offer, compare the wage, travel time and other commitments. Payment occurs after the shift ends.',
       'A market supply delivery earns life tickets when the crate arrives. An accepted delivery requires visiting the pier, then choosing to load before the final leg. Use the offered choices.',
-      'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. If you cannot afford food, rest for free. A serving restores energy.',
-      'Consider your current energy before choosing a shift or an outing. A completed shift or run spends energy. Use the rest choice when you want to recover.',
+      'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. Food reduces hunger and can restore energy. If you cannot afford food, consider paid work or a free rest for fatigue.',
+      'Hunger and energy are separate. A full-energy resident can still need a meal. Rest restores energy without feeding you. Your mood may influence which otherwise suitable outing or conversation you choose.',
       'For a hobby, consider unfinished personal goals, the other resident, your shifts and past experiences. Make your own choice whether to invite, accept, counteroffer or decline. After agreement you must choose to attend. An invitation alone is not a shared accomplishment.',
       'When fishing, decide from current ripples, how recent they are, and what you have already caught. The pier patrol report, when fresh, is another observed clue. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },

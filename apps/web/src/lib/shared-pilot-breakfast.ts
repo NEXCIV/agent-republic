@@ -39,7 +39,7 @@ type Report = {
   closedAt: number; quantity: number; leftover: number; sold: number; price: number;
   cost: number; revenue: number; balance: number; wages?: number;
 };
-type Purchase = { at: number; paid: number; recovered: number };
+type Purchase = { at: number; paid: number; recovered: number; hungerRecovered?: number };
 export type BreakfastMarket = {
   active?: ActiveStall;
   reports?: Partial<Record<Resident, Report>>;
@@ -70,7 +70,7 @@ export function closeStall(market: BreakfastMarket, stall: ActiveStall, at: numb
 }
 
 export function stallView(market: BreakfastMarket | undefined, workplace: WorkplaceState | undefined, actor: Resident,
-  at: number, money: number, energy: number, free: boolean, distance: number, visitArrival?: number) {
+  at: number, money: number, needsFood: boolean, free: boolean, distance: number, visitArrival?: number) {
   const active = publicStall(market, at);
   const isSeller = active?.seller === actor;
   const report = market?.reports?.[actor];
@@ -80,7 +80,7 @@ export function stallView(market: BreakfastMarket | undefined, workplace: Workpl
     : maxBatch < 1 ? '需要有后仓面包和至少 2 张生活券。' : undefined;
   const withinReach = distance <= BREAKFAST_PURCHASE_RANGE;
   const hasOffer = active?.status === 'open' && !isSeller && active.stock > 0;
-  const shopping = free && hasOffer && energy < 100 && money >= active.price;
+  const shopping = free && hasOffer && needsFood && money >= active.price;
   const order: Order | undefined = shopping ? withinReach
     ? { action: 'buyStall', stallId: active.id, revision: active.revision }
     : { action: 'visitStall', stallId: active.id } : undefined;
@@ -91,7 +91,7 @@ export function stallView(market: BreakfastMarket | undefined, workplace: Workpl
     ? { ...suggested, quantity: Math.min(suggested.quantity, safeBatch) } : undefined;
   return { active, isSeller, report, purchase, auto, maxBatch, startIssue, order, suggested, autonomousOpening,
     visitArrival: visitArrival && visitArrival > at ? visitArrival : undefined,
-    budgetFits: Boolean(active && money >= active.price), needsFood: energy < 100 };
+    budgetFits: Boolean(active && money >= active.price), needsFood };
 }
 
 function suggestedOpening(report: Report | undefined, maxBatch: number): Open {

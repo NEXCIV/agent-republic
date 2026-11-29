@@ -36,7 +36,7 @@ import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, updateHobby, type Hobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
-import { advanceRests, ENERGY_CHANGE, recordRoutine } from './shared-pilot-routine';
+import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
@@ -539,7 +539,7 @@ export class SharedPilotStore {
       social.memories[residentId] = [];
       social.encounters[residentId] = 0;
       const life = social.life ??= emptyLife();
-      registerLifeResident(life, residentId);
+      registerLifeResident(life, residentId, at);
       if (details.hobby) selectInterest(life.hobbies ??= emptyHobbies(), residentId, details.hobby, true);
       if (isLegacyResident(residentId)) life.relationships[residentId] = { familiarity: 0, trust: 0, tension: 0 };
       if (life.socialMemories) delete life.socialMemories[residentId];
@@ -625,8 +625,12 @@ export class SharedPilotStore {
     const cityResidents = this.socialResidents(at, social.life?.hobbies);
     const residents = cityResidents.filter(row => isLegacyResident(row.residentId));
     let hobbyChanged = false;
+    let needsChanged = false;
     if (social.life) {
-      const claimed = new Set(this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all().map(row => row.resident_id));
+      const claimed = new Set(this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all().map(row => row.resident_id as SharedPilotResidentId));
+      for (const who of claimed) {
+        if (seedHunger(residentRoutine(social.life, who), at)) needsChanged = true;
+      }
       const present = cityResidents.filter(r => claimed.has(r.residentId) && !r.moving);
       for (const [i,a] of present.entries()) for (const b of present.slice(i+1)) {
         if (localDistance(a.position,b.position) <= CITY_SOCIAL_RANGE &&
@@ -645,7 +649,7 @@ export class SharedPilotStore {
       return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
     }, (who, tripId) => this.completedTripAt(who, tripId));
     const restChanged = advanceRests(social.life?.routines, at);
-    if (meetingChanged || lifeChanged || hobbyChanged || restChanged) this.saveSocial(social);
+    if (meetingChanged || lifeChanged || hobbyChanged || restChanged || needsChanged) this.saveSocial(social);
     const survey = this.readSurvey();
     if (advanceSurvey(survey, at, residents)) this.saveSurvey(survey);
     this.coffee.settle(at);
@@ -660,9 +664,9 @@ export class SharedPilotStore {
         return undefined;
       }
     }, (who, record) => {
-      recordRoutine(residentRoutine(life, who), record.completedAt, '完成活动 · ' + record.label, {
-        energyChange: ENERGY_CHANGE[record.hobby],
-      });
+      const routine = residentRoutine(life, who);
+      recordRoutine(routine, record.completedAt, '完成活动 · ' + record.label, { energyChange: ENERGY_CHANGE[record.hobby] });
+      setMood(routine, record.completedAt, 'pleased', record.hobby === 'run' ? '刚完成一段跑步' : '刚拍下满意的照片');
     })) this.saveSocial(social);
     this.assignWorksBriefs(at);
     this.db.prepare(`UPDATE shared_pilot_works_goals SET closed_at=(

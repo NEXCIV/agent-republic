@@ -17,7 +17,7 @@ export type MarketVisit = {
   id: string; tripId: string; item: MarketFood; arrivesAt: number; deadline: number; revision: number;
   price?: number; paid?: number;
   waitUntil?: number; switched?: boolean; result?: 'supplied' | 'left' | 'expired';
-  endedAt?: number; recovered?: number;
+  endedAt?: number; recovered?: number; hungerRecovered?: number;
 };
 export type MarketVisits = Partial<Record<Resident, MarketVisit>>;
 
@@ -37,11 +37,11 @@ export function marketDemand(visits: MarketVisits | undefined, workplace: Workpl
 export const alternateFood = (item: MarketFood) => item === 'bread' ? 'fruit' : 'bread';
 
 export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceState | undefined, at: number,
-  energy: number, balance: number, free: boolean, staffArrival?: number) {
+  needsFood: boolean, balance: number, free: boolean, staffArrival?: number) {
   const open = marketOccupied(visit, at);
   const readyAt = visit?.endedAt === undefined ? 0 : visit.endedAt + VISIT_BREAK_MS;
   const affordableFoods = foodSchema.options.filter(item => MARKET_ITEMS[item].price <= balance);
-  const canVisit = free && !open && energy < 100 && readyAt <= at && affordableFoods.length > 0;
+  const canVisit = free && !open && needsFood && readyAt <= at && affordableFoods.length > 0;
   const choices: { label: string; command: Decision; reason?: string }[] = [];
   const stage = !open || !visit ? 'idle' : at < visit.arrivesAt ? 'travelling' : 'atMarket';
   const remaining = visit ? foodStock(workplace, visit.item) : 0;
@@ -61,7 +61,7 @@ export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceS
   }
   const decision = canBuy ? 'take' : mightRestock && !visit?.waitUntil ? 'wait'
     : mightRestock && (visit?.waitUntil ?? 0) > at ? undefined : canSwitch ? 'switch' : 'leave';
-  return { visit, stage, choices, canVisit, readyAt, affordableFoods,
+  return { visit, stage, choices, canVisit, needsFood, readyAt, affordableFoods,
     recommended: choices.find(option => option.command.choice === decision) };
 }
 

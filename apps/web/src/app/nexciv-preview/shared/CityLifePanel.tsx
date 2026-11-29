@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
+import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
 import { RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
@@ -104,7 +105,7 @@ function useReturnWindow(residentKey: string, at: number) {
 
 export function RoutinePanel({ own, at, connected, residentKey, usesRules }: LifeProps & { residentKey: string; usesRules: boolean }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
-  const { energy, enabled, restUntil, benchUntil, entries, next } = own.routine;
+  const { energy, hunger, mood, enabled, restUntil, benchUntil, entries, next } = own.routine;
   const away = useReturnWindow('nexciv:routine:' + residentKey, at);
   const recent = [...entries].sort((a,b) => b.at - a.at || b.id - a.id);
   const duringAbsence = away.window ? recent.filter(entry => entry.at > away.window!.from && entry.at <= away.window!.through) : [];
@@ -112,7 +113,10 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules }: Lif
   const bench = (benchUntil ?? 0) > at;
 
   return <section className={styles.routinePanel} aria-label="居民日程">
-    <div className={styles.routineStatus}><label>精力 <meter min={0} max={100} low={35} value={energy} /></label><strong>{energy} / 100</strong></div>
+    <div className={styles.routineStatus}><label>精力 <meter aria-label="精力" min={0} max={100} low={REST_THRESHOLD} value={energy} /></label><strong>{energy} / 100</strong></div>
+    <div className={styles.routineStatus}><label>饥饿 <meter aria-label="饥饿" min={0} max={100} high={HUNGER_THRESHOLD - 1} optimum={0} value={hunger} /></label><strong>{hunger} / 100</strong></div>
+    <p className={styles.lifeMeta}>心情 <strong>{mood ? mood.kind === 'pleased' ? '愉快' : '失落' : '平静'}</strong>
+      {mood && <small className={styles.routineReason}>{mood.reason}</small>}</p>
     <p className={styles.lifeMeta}>生活券 <strong>{own.budget.balance} 张</strong></p>
     <div className={styles.cameraActions}>
       <button type="button" aria-pressed={enabled} disabled={locked} onClick={() => void submit({ action: 'setRoutine', enabled: !enabled },
@@ -177,6 +181,7 @@ function RoutineEntries({ entries }: { entries: OwnLifeView['routine']['entries'
     {entries.slice(0, 8).map(entry => <li key={entry.id}>
       <time dateTime={new Date(entry.at).toISOString()}>{displayTime.format(entry.at)}</time>
       <div>{entry.text}{entry.energyChange !== 0 && <span> · 精力 {entry.energyChange > 0 ? '+' : ''}{entry.energyChange}</span>}
+        {Boolean(entry.hungerChange) && <span> · 饥饿 {entry.hungerChange}</span>}
         {Boolean(entry.ticketChange) && <span> · 生活券 {(entry.ticketChange ?? 0) > 0 ? '+' : ''}{entry.ticketChange}</span>}
         {entry.reason && <small className={styles.routineReason}>{entry.reason}</small>}</div>
     </li>)}
@@ -322,7 +327,7 @@ function BreakfastStall({ own, active, names, at, connected }: {
       </>}
       {stall?.visitArrival && <small role="status">正前往早餐摊</small>}
       {stall && !stall.isSeller && active.status === 'open' && active.stock > 0 && !stall.visitArrival &&
-        (!stall.budgetFits || !stall.needsFood) && <small>{!stall.budgetFits ? '生活券不足' : '精力已满'}</small>}
+        (!stall.budgetFits || !stall.needsFood) && <small>{!stall.budgetFits ? '生活券不足' : '目前无需补给'}</small>}
       {order && <div className={styles.lifeButtons}><button type="button" disabled={locked} onClick={() =>
         void submit(order, order.action === 'buyStall' ? '已购买早餐面包。' : '已出发去早餐摊。')}>
         {order.action === 'buyStall' ? '购买早餐面包 · ' + active.price + ' 张' : '前往早餐摊'}
@@ -331,7 +336,7 @@ function BreakfastStall({ own, active, names, at, connected }: {
     {stall?.coverResult && <p role="status">{stall.coverResult.status === 'completed'
       ? (stall.coverResult.role === 'helper' ? '代班完成 · 收到 ' : '代班完成 · 已付 ') + stall.coverResult.wage + ' 张工钱'
       : stall.coverResult.role === 'owner' ? '预留工钱已退回 · ' + stall.coverResult.wage + ' 张' : '上次代班未开始'}</p>}
-    {stall?.purchase && <small>最近购买 · 支出 {stall.purchase.paid} 张 · 精力恢复 {stall.purchase.recovered}</small>}
+    {stall?.purchase && <small>最近购买 · 支出 {stall.purchase.paid} 张 · 精力恢复 {stall.purchase.recovered}{Boolean(stall.purchase.hungerRecovered) && ' · 饥饿减少 ' + stall.purchase.hungerRecovered}</small>}
     {stall?.report && <div className={styles.lifeCard} role="region" aria-label="上次摆摊账目">
       <strong>上次摆摊账目</strong>
       <small>卖出 {stall.report.sold} / {stall.report.quantity} 份 · 剩余 {stall.report.leftover} 份</small>
@@ -404,13 +409,13 @@ export function MarketPanel({ own, at, connected, state, orders, stall, names }:
         disabled={locked} title={option.reason} onClick={() => void submit(option.command, '已更新市集安排。')}>{option.label}</button>)}</div>
     </>}
     {market?.stage === 'idle' && <>
-      {visit?.result === 'supplied' && <small role="status">{visit.paid ? '已购买' : '已领取'}{MARKET_ITEMS[visit.item].label}{visit.paid ? ' · 支出 ' + visit.paid + ' 张' : ''} · 精力恢复 {visit.recovered}</small>}
+      {visit?.result === 'supplied' && <small role="status">{visit.paid ? '已购买' : '已领取'}{MARKET_ITEMS[visit.item].label}{visit.paid ? ' · 支出 ' + visit.paid + ' 张' : ''} · 精力恢复 {visit.recovered}{Boolean(visit.hungerRecovered) && ' · 饥饿减少 ' + visit.hungerRecovered}</small>}
       {(visit?.result === 'left' || visit?.result === 'expired') && <small>这次已离开市集</small>}
       {market.canVisit ? <div className={styles.lifeButtons}>
         {(['bread','fruit'] as const).map(item => <button type="button" key={item} disabled={locked || !market.affordableFoods.includes(item)}
           title={!market.affordableFoods.includes(item) ? '生活券不足' : undefined}
           onClick={() => void submit({ action: 'goToMarket', item }, '已安排市集行程。')}>前往买{MARKET_ITEMS[item].label}</button>)}
-      </div> : <small>{(own?.routine.energy ?? 100) >= 100 ? '精力已满' : !market.affordableFoods.length ? '生活券不足。可以在居民面板免费休息。' : market.readyAt > at
+      </div> : <small>{!market.needsFood ? '目前无需补给' : !market.affordableFoods.length ? '生活券不足。可以在居民面板免费休息。' : market.readyAt > at
         ? '下次可购买还有 ' + Math.ceil((market.readyAt - at) / 1000) + ' 秒' : '完成手头的安排后可前往'}</small>}
     </>}
     <section className={styles.lifeCard} aria-label="补货委托">

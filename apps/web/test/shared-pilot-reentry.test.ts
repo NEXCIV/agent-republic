@@ -724,6 +724,7 @@ sqliteTest('settles one breakfast sale and lets residents react to price and sal
     expect(after.ownLife.budget.balance).toBe(9);
     expect((await own(buyer.cookie)).budget.balance).toBe(9);
     expect((await own(buyer.cookie)).routine.energy).toBe(60);
+    expect((await own(buyer.cookie)).stall.purchase.hungerRecovered).toBeGreaterThan(0);
     expect((await act(buyer.cookie, purchase)).status).toBe(409);
     expect(await t.get()).not.toHaveProperty('life.breakfastStall.revenue');
     expect((await own(buyer.cookie)).stall.report).toBeUndefined();
@@ -851,6 +852,66 @@ sqliteTest('returns unclaimed stall wages and pays a substitute only after servi
     expect((await own(customer.cookie)).stall.coverResult).toBeUndefined();
     t.restart();
     expect(await balance(helper.cookie)).toBe(16);
+  } finally { t.close(); }
+});
+
+sqliteTest('lets a hungry resident eat at full energy while a fed resident goes home to rest', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('岚叶', 'citizen');
+    const b = await t.claim('林舟', 'builder');
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const first = await t.get(a.cookie);
+    expect(first.ownLife.routine.hunger).toBe(15);
+    const run = async () => {
+      await send(b.cookie, { action: 'startHobby', hobby: 'run', route: 'plaza', withNpc: false });
+      t.advanceTo((await own(b.cookie)).hobby.activity.endsAt + 17_000);
+      await own(b.cookie);
+    };
+    for (let i = 0; i < 4; i++) await run();
+    expect((await own(b.cookie)).routine.energy).toBe(12);
+    expect((await own(b.cookie)).routine.mood).toMatchObject({ kind: 'pleased', reason: expect.stringContaining('跑') });
+    await send(b.cookie, { action: 'goToMarket', item: 'bread' });
+    const meal = (await own(b.cookie)).market.visit;
+    t.advanceTo(meal.arrivesAt);
+    await send(b.cookie, { action: 'marketSupply', choice: 'take', visitId: meal.id, revision: meal.revision });
+    expect((await own(b.cookie)).routine.hunger).toBeLessThan(20);
+    await run();
+    await send(b.cookie, { action: 'rentHome', homeId: 'garden' });
+    const walk = (await t.get()).residents[1].movement;
+    t.advanceTo(Math.max(walk.arrivesAt + 100, first.serverTime + 400_000));
+    expect((await own(a.cookie)).routine).toMatchObject({ energy: 100, hunger: expect.any(Number) });
+    expect((await own(a.cookie)).routine.hunger).toBeGreaterThanOrEqual(55);
+    expect((await own(b.cookie)).routine.energy).toBe(16);
+    expect((await own(b.cookie)).routine.hunger).toBeLessThan(55);
+    expect((await t.get()).life).not.toHaveProperty('routines');
+
+    await send(a.cookie, { action: 'setRoutine', enabled: true });
+    await send(b.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(a.cookie)).routine.next).toMatchObject({
+      reason: expect.stringContaining('饿'), command: { action: 'goToMarket', item: 'bread' },
+    });
+    expect((await own(b.cookie)).routine.next.command).toMatchObject({ action: 'restAtHome' });
+    t.tick();
+    const mealTrip = (await own(a.cookie)).market.visit;
+    const rest = (await own(b.cookie)).housing.rest;
+    t.advanceTo(mealTrip.arrivesAt);
+    const beforeMeal = (await own(a.cookie)).routine.hunger;
+    const forged = await t.change({ requestId: randomUUID(), action: 'marketSupply', choice: 'take', visitId: mealTrip.id,
+      revision: mealTrip.revision, hungerRecovered: 100 }, a.cookie);
+    expect(forged.status).toBe(400);
+    t.tick();
+    expect((await own(a.cookie)).routine).toMatchObject({ energy: 100, hunger: beforeMeal - 45 });
+    expect((await own(a.cookie)).market.visit).toMatchObject({ hungerRecovered: 45, paid: 4 });
+    t.advanceTo(Math.max(rest.endsAt, mealTrip.arrivesAt));
+    expect((await own(b.cookie)).routine.energy).toBe(81);
+    const settled = (await own(a.cookie)).routine.hunger;
+    t.restart();
+    expect((await own(a.cookie)).routine.hunger).toBe(settled);
   } finally { t.close(); }
 });
 
@@ -983,6 +1044,7 @@ for (const variant of [
       expect(after.plans[0]!.status).toBe(shift ? 'missed' : 'completed');
       expect(after.memories['02']).toMatchObject({ completed: shift ? 0 : 1, missedByPeer: shift ? 1 : 0, rearranged: shift ? 1 : 0 });
       expect((await own(a.cookie)).hobby.records).toHaveLength(shift ? 0 : 1);
+      if (shift) expect((await own(a.cookie)).routine.mood).toMatchObject({ kind: 'disappointed', reason: expect.stringContaining('对方没有出现') });
       if (!shift) {
         expect((await own(a.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '02' });
         expect((await own(b.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '01' });
