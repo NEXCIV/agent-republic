@@ -92,6 +92,11 @@ export class SharedPilotRuntime {
   }
 
   profile(session: string) { return this.store.profile(session); }
+  restoreProfile(code: string, residents: readonly SharedPilotResidentId[], session: string) {
+    return this.store.restoreProfile(code, residents, session);
+  }
+  issueRecovery(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.issueRecovery(session, residents); }
+  signOutProfile(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.signOutProfile(session, residents); }
   profileNotes(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.profileNotes(session, residents); }
   profileLife(session: string, residents: readonly SharedPilotResidentId[]) { return this.store.profileLife(session, residents); }
   lifeAction(session: string, residents: readonly SharedPilotResidentId[], command: LifeAction) {
@@ -169,10 +174,8 @@ export class SharedPilotRuntime {
     if (this.modelRuns.get(residentId)?.active) throw new SharedPilotError('CONFLICT', 'Agent 已启动，请先暂停当前运行。');
     const connection = this.connections.find((candidate) => candidate.residentId === residentId)!;
     this.setProfileKey(session, false, profileResidents);
-    const observe = () => {
-      this.authorizedProfile(session, profileResidents);
-      return this.observeConnection(connection);
-    };
+    // Starting and stopping require the owner's browser session. The running agent belongs to the resident.
+    const observe = () => this.observeConnection(connection);
     const run = new SharedPilotModelRun(config, observe, (command) => {
       const observation = observe();
       return this.runExternal(residentId, connection.token, command, observation);

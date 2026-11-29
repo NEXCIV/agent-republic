@@ -319,7 +319,9 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   const inspections = works.visits.filter(visit => visit.stage !== 'completed');
   if (!followUp && !activeBriefs.length && !inspections.length && !fishingActive.length
     && !observation.bench.occupied && !cafe.orders.some(order => order.stage !== 'completed')) {
-    add(`invite:${peer}`, '邀请另一位居民到咖啡街见面', { action: 'invite', target: peer, venue: 'cafe', requestId: randomUUID() });
+    if (observation.profiles.length < 2) {
+      add(`invite:${peer}`, '邀请另一位居民到咖啡街见面', { action: 'invite', target: peer, venue: 'cafe', requestId: randomUUID() });
+    }
     if (survey.eligibleMeetingId) add(`survey:${survey.eligibleMeetingId}:propose`, '提议共同调研公共建设中心',
       { action: 'proposeSurvey', meetingId: survey.eligibleMeetingId, requestId: randomUUID() });
   }
@@ -404,7 +406,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
       relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text),
-      workplaces: observation.life.workplaces,
+      workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
         guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },

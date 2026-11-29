@@ -4,7 +4,8 @@ import path from 'node:path';
 import { SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema, sharedPilotSurveyRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { SharedPilotRuntime, type SharedAgentCommand } from '../../../../lib/shared-pilot-runtime';
 import { SharedPilotError } from '../../../../lib/shared-pilot-store';
-import { SHARED_PILOT_NAME, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS, isSharedPilotAvatar } from '../../../../lib/shared-pilot-profiles';
+import { SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
+  isSharedPilotAvatar } from '../../../../lib/shared-pilot-profiles';
 import { parseModelConfig } from '../../../../lib/shared-pilot-model';
 import { cafeTalkSchema, drinkCoffeeSchema, orderCoffeeSchema } from '../../../../lib/shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, worksGoalActionSchema, worksTalkSchema } from '../../../../lib/shared-pilot-works';
@@ -20,13 +21,21 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 24;
+const PILOT_RUNTIME_VERSION = 25;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+}
+
+function withProfileCookie(request: NextRequest, response: NextResponse, value: string, maxAge = SHARED_PILOT_SESSION_SECONDS) {
+  response.cookies.set(profileCookie, value, {
+    httpOnly: true, sameSite: 'strict', secure: request.nextUrl.protocol === 'https:',
+    path: '/api/nexciv-preview/shared', maxAge,
+  });
+  return response;
 }
 
 function localRequest(request: NextRequest) {
@@ -172,14 +181,23 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
     if (Object.keys(body).length !== 3 || !SHARED_PILOT_NAME.test(name) || !isSharedPilotAvatar(avatar)) {
       return json({ error: '请填写角色名并选择外观。' }, 400);
     }
-    const claimed = pilot.claimProfile({ name, avatar }, config.profileResidents, session);
-    const response = json({ profile: claimed.profile, hasKey: claimed.hasKey, ...pilot.modelProfile(claimed.profile.residentId),
-      mcpScript: path.resolve(process.cwd(), '../../scripts/nexciv-shared-mcp.mjs') }, 201);
-    response.cookies.set(profileCookie, claimed.session, {
-      httpOnly: true, sameSite: 'strict', secure: request.nextUrl.protocol === 'https:',
-      path: '/api/nexciv-preview/shared', maxAge: SHARED_PILOT_SESSION_SECONDS,
-    });
-    return response;
+    const { session: claimedSession, ...view } = pilot.claimProfile({ name, avatar }, config.profileResidents, session);
+    return withProfileCookie(request, json({ ...view, ...pilot.modelProfile(view.profile.residentId),
+      mcpScript: path.resolve(process.cwd(), '../../scripts/nexciv-shared-mcp.mjs') }, 201), claimedSession);
+  }
+  if (body.action === 'restore') {
+    if (Object.keys(body).length !== 2 || typeof body.recoveryCode !== 'string' || !SHARED_PILOT_RECOVERY_CODE.test(body.recoveryCode)) {
+      return json({ error: '请填写完整的居民返回码。' }, 400);
+    }
+    const { session: restoredSession, ...view } = pilot.restoreProfile(body.recoveryCode, config.profileResidents, session);
+    return withProfileCookie(request, json({ ...view, ...pilot.modelProfile(view.profile.residentId),
+      mcpScript: path.resolve(process.cwd(), '../../scripts/nexciv-shared-mcp.mjs') }), restoredSession);
+  }
+  if (body.action === 'issueRecovery' && Object.keys(body).length === 1) {
+    return json(pilot.issueRecovery(session, config.profileResidents));
+  }
+  if (body.action === 'signOut' && Object.keys(body).length === 1) {
+    return withProfileCookie(request, json(pilot.signOutProfile(session, config.profileResidents)), '', 0);
   }
   if (Object.keys(body).length === 1 && (body.action === 'issue' || body.action === 'revoke')) {
     return json(pilot.setProfileKey(session, body.action === 'issue', config.profileResidents));

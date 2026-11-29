@@ -11,7 +11,8 @@ import { positionOnWalk, type CityWalk } from './city-movement';
 import { CITY_MAP, planCityWalk } from './city-navigation';
 import { advanceSocial, emptySocialState, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
-import { SHARED_AVATARS, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS, latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileView } from './shared-pilot-profiles';
+import { SHARED_AVATARS, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
+  latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileView } from './shared-pilot-profiles';
 import { CAFE_ORDERS_TABLE, CAFE_QUEUE, cafePose, coffeeCanSip, coffeeTaskAvailable, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVEY_OBSERVATION_MS, WORKS_CHECKS, WORKS_GOALS_TABLE,
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
@@ -34,7 +35,8 @@ import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 // E3-05 isolated local integration pilot. Not the official WorldFrame and never
 // exposed by a route, guest service, or wallet API. Two operator-controlled slots.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
+type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -72,6 +74,8 @@ const PROFILE_TABLE = `CREATE TABLE shared_pilot_profiles (
   session_hash TEXT NOT NULL UNIQUE, session_expires_at INTEGER NOT NULL,
   invite_hash TEXT NOT NULL UNIQUE, access_hash TEXT UNIQUE, access_expires_at INTEGER
 );`;
+const ADD_RECOVERY = `ALTER TABLE shared_pilot_profiles ADD COLUMN recovery_hash TEXT;
+  CREATE UNIQUE INDEX shared_pilot_profile_recovery ON shared_pilot_profiles(recovery_hash);`;
 const INITIAL_PLACES: Record<SharedPilotResidentId, SharedPilotPlaceId> = { '01': 'plaza', '02': 'cafe' };
 
 export type SharedPilotErrorCode = 'INVALID_CONFIG' | 'INCOMPATIBLE_DB' | 'INVALID_CLOCK' | 'INVALID_REQUEST'
@@ -228,7 +232,7 @@ export class SharedPilotStore {
     this.fishing = new FishingVisits(this.db);
     try {
       // Reject unrelated DBs before setting WAL or running any schema changes.
-      let migrateFrom: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | undefined;
+      let migrateFrom: LegacySchema | undefined;
       if (existing) {
         const application = Number(this.db.prepare('PRAGMA application_id').get()?.application_id);
         const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
@@ -239,7 +243,7 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11) &&
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12) &&
           JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
@@ -275,6 +279,7 @@ export class SharedPilotStore {
         CREATE TABLE shared_pilot_social (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);
         CREATE TABLE shared_pilot_survey (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);
         ${PROFILE_TABLE}
+        ${ADD_RECOVERY}
         ${CAFE_ORDERS_TABLE}
         ${FISHING_TABLE}
         ${WORKS_GOALS_TABLE}
@@ -291,7 +296,7 @@ export class SharedPilotStore {
     }
   }
 
-  private migratePilot(version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11) {
+  private migratePilot(version: LegacySchema) {
     // The fixed place checks live in two referenced tables. Replace both inside
     // the same transaction, preserving the IDs used by events, profiles and orders.
     this.db.exec('PRAGMA foreign_keys=OFF');
@@ -346,6 +351,9 @@ export class SharedPilotStore {
         this.db.exec('ALTER TABLE shared_pilot_fishing ADD COLUMN lake_json TEXT');
       }
       if (version < 8) this.db.exec(WORKS_GOALS_TABLE);
+      if (!this.db.prepare('PRAGMA table_info(shared_pilot_profiles)').all().some(column => column.name === 'recovery_hash')) {
+        this.db.exec(ADD_RECOVERY);
+      }
       if (this.db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Shared pilot migration would leave broken references.');
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}; COMMIT`);
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -436,36 +444,91 @@ export class SharedPilotStore {
 
   private browserProfile(session: string, at: number) {
     if (!SHARED_PILOT_SECRET.test(session)) return undefined;
-    return this.db.prepare(`SELECT resident_id AS residentId, name, avatar, access_expires_at AS expiresAt, session_expires_at AS sessionExpiresAt
+    return this.db.prepare(`SELECT resident_id AS residentId, name, avatar, access_expires_at AS expiresAt,
+      session_expires_at AS sessionExpiresAt, recovery_hash IS NOT NULL AS hasRecovery
       FROM shared_pilot_profiles WHERE session_hash=? AND session_expires_at>?`)
-      .get(hashToken(`browser:${session}`), at) as (SharedPilotProfile & { expiresAt: number | null; sessionExpiresAt: number }) | undefined;
+      .get(hashToken(`browser:${session}`), at) as (SharedPilotProfile & { expiresAt: number | null; sessionExpiresAt: number; hasRecovery: 0 | 1 }) | undefined;
   }
 
   profile(session: string): SharedPilotProfileView {
     return this.transaction((at) => {
       const row = this.browserProfile(session, at);
       if (!row) return { profile: null, hasKey: false };
-      const { residentId, name, avatar, expiresAt } = row;
-      return { profile: { residentId, name, avatar }, hasKey: expiresAt !== null && expiresAt > at };
+      const { residentId, name, avatar, expiresAt, hasRecovery } = row;
+      return { profile: { residentId, name, avatar }, hasKey: expiresAt !== null && expiresAt > at, ...(hasRecovery && { hasRecovery: true }) };
     });
   }
 
   claim(details: Pick<SharedPilotProfile, 'name' | 'avatar'>, profileResidents: readonly SharedPilotResidentId[], currentSession: string) {
     return this.transaction((at) => {
       if (this.browserProfile(currentSession, at)) {
-        throw new SharedPilotError('CONFLICT', '当前浏览器已经创建了一个角色。');
+        throw new SharedPilotError('CONFLICT', '当前账号已经有一个居民。');
       }
       const occupied = this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all();
       const residentId = profileResidents.find((id) => !occupied.some((row) => row.resident_id === id));
       if (!residentId) throw new SharedPilotError('CONFLICT', '当前两个本机试玩名额已占用，请返回城市查看。');
       this.assertResident(residentId);
+      this.settle(at);
+      const social = this.readSocial();
+      // A player keeps their own history after signup. Earlier rule-driven encounters stay in the public journal.
+      social.memories[residentId] = [];
+      social.encounters[residentId] = 0;
+      if (social.life) {
+        const fresh = emptyLife();
+        social.life.relationships[residentId] = fresh.relationships[residentId];
+        if (social.life.socialMemories) delete social.life.socialMemories[residentId];
+        for (const offer of social.life.offers) {
+          if ((offer.from === residentId || offer.to === residentId) && offer.status === 'pending') offer.status = 'expired';
+        }
+      }
+      this.saveSocial(social);
       const profile: SharedPilotProfile = { residentId, name: details.name, avatar: details.avatar };
       const session = randomBytes(32).toString('base64url');
+      const recoveryCode = `nxc_return_${randomBytes(32).toString('base64url')}`;
       // Keep the v5 storage format and its unique legacy claim marker.
-      this.db.prepare(`INSERT INTO shared_pilot_profiles (resident_id,name,avatar,session_hash,session_expires_at,invite_hash)
-        VALUES (?,?,?,?,?,?)`).run(profile.residentId, profile.name, profile.avatar, hashToken(`browser:${session}`),
-          at + SHARED_PILOT_SESSION_SECONDS * 1000, hashToken(`claim:${session}`));
-      return { session, profile, hasKey: false };
+      this.db.prepare(`INSERT INTO shared_pilot_profiles (resident_id,name,avatar,session_hash,session_expires_at,invite_hash,recovery_hash)
+        VALUES (?,?,?,?,?,?,?)`).run(profile.residentId, profile.name, profile.avatar, hashToken(`browser:${session}`),
+          at + SHARED_PILOT_SESSION_SECONDS * 1000, hashToken(`claim:${session}`), hashToken(`recovery:${recoveryCode}`));
+      return { session, profile, recoveryCode, hasRecovery: true, hasKey: false };
+    });
+  }
+
+  restoreProfile(code: string, profileResidents: readonly SharedPilotResidentId[], currentSession: string) {
+    return this.transaction(at => {
+      if (this.browserProfile(currentSession, at)) {
+        throw new SharedPilotError('CONFLICT', '请先退出当前居民，再恢复其他居民。');
+      }
+      if (!SHARED_PILOT_RECOVERY_CODE.test(code)) throw new SharedPilotError('AUTH_REQUIRED', '居民返回码无效。');
+      const row = this.db.prepare(`SELECT resident_id AS residentId, name, avatar,
+        access_expires_at AS expiresAt FROM shared_pilot_profiles WHERE recovery_hash=?`)
+        .get(hashToken(`recovery:${code}`)) as (SharedPilotProfile & { expiresAt: number | null }) | undefined;
+      if (!row || !profileResidents.includes(row.residentId)) {
+        throw new SharedPilotError('AUTH_REQUIRED', '居民返回码无效。');
+      }
+      const { residentId, name, avatar, expiresAt } = row;
+      const session = randomBytes(32).toString('base64url');
+      this.db.prepare('UPDATE shared_pilot_profiles SET session_hash=?, session_expires_at=? WHERE resident_id=?')
+        .run(hashToken(`browser:${session}`), at + SHARED_PILOT_SESSION_SECONDS * 1000, residentId);
+      return { session, profile: { residentId, name, avatar }, hasRecovery: true, hasKey: expiresAt !== null && expiresAt > at };
+    });
+  }
+
+  issueRecovery(session: string, profileResidents: readonly SharedPilotResidentId[]) {
+    return this.transaction(at => {
+      const actor = this.browserOrAgent(session, at, profileResidents);
+      const recoveryCode = `nxc_return_${randomBytes(32).toString('base64url')}`;
+      this.db.prepare('UPDATE shared_pilot_profiles SET recovery_hash=? WHERE resident_id=?')
+        .run(hashToken(`recovery:${recoveryCode}`), actor);
+      return { recoveryCode, hasRecovery: true };
+    });
+  }
+
+  signOutProfile(session: string, profileResidents: readonly SharedPilotResidentId[]) {
+    return this.transaction(at => {
+      const actor = this.browserOrAgent(session, at, profileResidents);
+      if (!this.browserProfile(session, at)?.hasRecovery) throw new SharedPilotError('CONFLICT', '请先生成并保存居民返回码。');
+      this.db.prepare('UPDATE shared_pilot_profiles SET session_expires_at=? WHERE resident_id=?').run(at, actor);
+      return { ok: true };
     });
   }
 
@@ -1230,7 +1293,8 @@ export class SharedPilotStore {
       return attendance?.kind !== 'attend' || at >= attendance.journey.walk.arrivesAt;
     };
     const nearPlace = (place: SharedPilotPlaceId) => [a!, b!].every(resident => localDistance(resident.position, point(place)) <= 18);
-    return { free: { '01': free('01'), '02': free('02') }, near: localDistance(a!.position, b!.position) <= CITY_SOCIAL_RANGE,
+    const playerPair = Number(this.db.prepare('SELECT COUNT(*) AS count FROM shared_pilot_profiles').get()?.count) === SHARED_PILOT_RESIDENT_IDS.length;
+    return { free: { '01': free('01'), '02': free('02') }, near: localDistance(a!.position, b!.position) <= CITY_SOCIAL_RANGE, playerPair,
       atCafe: nearPlace('cafe'), helpAvailable: nearPlace('works') && inspections.length < Object.keys(WORKS_CHECKS).length };
   }
 

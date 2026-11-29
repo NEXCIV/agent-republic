@@ -135,7 +135,8 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('migrates v4 profiles with
           session_hash TEXT NOT NULL UNIQUE, session_expires_at INTEGER NOT NULL,
           invite_hash TEXT NOT NULL UNIQUE, access_hash TEXT UNIQUE, access_expires_at INTEGER
         );
-        INSERT INTO shared_pilot_profiles SELECT * FROM current_profiles;
+        INSERT INTO shared_pilot_profiles SELECT resident_id, name, avatar, session_hash, session_expires_at,
+          invite_hash, access_hash, access_expires_at FROM current_profiles;
         DROP TABLE current_profiles;
         DROP TABLE shared_pilot_cafe_orders;
         DROP TABLE shared_pilot_fishing;

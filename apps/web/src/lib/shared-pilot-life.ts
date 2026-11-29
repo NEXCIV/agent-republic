@@ -43,6 +43,7 @@ type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
 type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
   status: OfferStatus; meetAt?: number };
+type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
   kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL'; verb?: SocialVerb };
 type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
@@ -54,10 +55,12 @@ export type LifeState = {
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
   hobbies?: HobbyState;
+  socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
 };
-export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean };
+export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair?: boolean };
 export const CITY_SOCIAL_RANGE = 12;
 const SOCIAL_WAIT = 60_000;
+const PLAYER_INVITE_WAIT = 24 * 60 * 60_000;
 const SHIFT_BREAK = 35_000;
 const LEAVE_MS = 90_000;
 const isDirect = (verb: SocialVerb) => verb === 'greet' || verb === 'disagree';
@@ -123,6 +126,13 @@ export function advanceLife(life: LifeState, at: number) {
     if (offer.status !== 'meeting' || offer.meetAt === undefined || at < offer.meetAt) continue;
     offer.status = 'accepted';
     changeRelationship(life, offer.from, offer.to, 'invite');
+    const memories = life.socialMemories ??= {};
+    for (const resident of [offer.from, offer.to]) {
+      const memory: SocialMemory = {
+        offerId: offer.id, peer: otherResident(resident), happenedAt: offer.meetAt, kind: 'outing', place: 'cafe',
+      };
+      memories[resident] = [...(memories[resident] ?? []), memory].slice(-16);
+    }
     log(life, { residentId: offer.from, target: offer.to, verb: 'invite',
       happenedAt: offer.meetAt, kind: 'SOCIAL_ACCEPTED', text: `${offer.from} 号和 ${offer.to} 号在咖啡街见了面。` });
     changed = true;
@@ -140,7 +150,8 @@ function socialIssue(life: LifeState, actor: Resident, verb: SocialVerb, at: num
   if (verb === 'disagree' && life.relationships[actor].familiarity === 0) return '先认识对方，再表达不满。';
   const last = life.contacts[`${actor}:${verb}`];
   if (last !== undefined && at < last + (verb === 'greet' ? 45_000 : 90_000)) return '刚进行过这项互动，请稍后再试。';
-  if (!isDirect(verb) && life.offers.some(offer => offer.status === 'pending' || offer.status === 'meeting')) return '请先处理已有的邀请。';
+  if (!isDirect(verb) && life.offers.some(offer => offer.status === 'meeting' || (offer.status === 'pending'
+    && (!context.playerPair || (offer.verb === 'invite') === (verb === 'invite'))))) return '请先处理已有的邀请。';
 }
 
 function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
@@ -257,8 +268,11 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         changeRelationship(life, actor, peer, action.verb);
         log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
       } else {
-        const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + SOCIAL_WAIT };
-        life.offers = [...life.offers, offer].slice(-24);
+        const wait = action.verb === 'invite' && context.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
+        const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + wait };
+        const firstFinished = life.offers.findIndex(entry => entry.status !== 'pending' && entry.status !== 'meeting');
+        if (life.offers.length >= 24 && firstFinished >= 0) life.offers.splice(firstFinished, 1);
+        life.offers.push(offer);
         receipt.offerId = offer.id;
       }
       break;
@@ -302,6 +316,7 @@ export function lifeProjection(life: LifeState, at: number) {
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
   return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor].experience, relationship: life.relationships[actor],
     hobby: ownHobby(life.hobbies, actor, at, context.free[actor]),
+    socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
 }

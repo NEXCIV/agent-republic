@@ -100,6 +100,13 @@
 .profile span, .hint { color: var(--muted); font-size: .8125rem; line-height: 1.5; }
 .profile span { margin-top: 4px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.entryChoices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.entryChoices button { padding-inline: 8px; }
+.entryChoices button[aria-pressed='true'] { background: #382e1b; border-color: #dbab42; }
+.account { padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; font-size: .875rem; }
+.account summary { color: #efd488; line-height: 1.5; cursor: pointer; }
+.account .form { padding-top: 12px; }
+.account .recoveryField { font-family: ui-monospace, monospace; }
 .connectionModes { min-width: 0; margin: 0; padding: 0; border: 0; }
 .connectionModes legend { padding: 0 0 8px; font-size: .875rem; }
 .connectionModes>div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

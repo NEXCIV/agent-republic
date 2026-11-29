@@ -114,12 +114,21 @@ export function WorkplaceStatus({ workplace, state }: {
 
 const offerStatus = { pending: '等待对方回应', declined: '对方婉拒', expired: '已过期', accepted: '对方已接受', meeting: '双方赴约中' } as const;
 
+function replyTime(deadline: number, at: number) {
+  const seconds = Math.max(0, Math.ceil((deadline - at) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ''}`;
+}
+
 export function ResidentSocialPanel({ own, at, connected, peerName, inboxOnly = false }: LifeProps & { peerName: string; inboxOnly?: boolean }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const { familiarity, trust, tension } = own.relationship;
   const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : '陌生';
+  const lastOffer = own.outbox.at(-1);
+  const lastMemory = own.socialMemories.at(-1);
 
-  if (inboxOnly && !own.inbox.length) return null;
+  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer) return null;
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={inboxOnly ? '社交收件' : '居民社交'}>
     <h3>{inboxOnly ? '社交收件' : `与${peerName}互动`}</h3>
     {!inboxOnly && <>
@@ -136,11 +145,18 @@ export function ResidentSocialPanel({ own, at, connected, peerName, inboxOnly = 
           {option.reason && <small>{option.reason}</small>}
         </div>)}
       </div>
-      {own.outbox[0] && <p className={styles.lifeMeta}>{CITY_SOCIAL[own.outbox.at(-1)!.verb]} · {offerStatus[own.outbox.at(-1)!.status]}</p>}
     </>}
+    {lastOffer && <p className={styles.lifeMeta}>{CITY_SOCIAL[lastOffer.verb]} · {
+      lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
+    }</p>}
+    {lastMemory && <div className={styles.lifeCard}>
+      <strong>居民回忆</strong>
+      <p>在咖啡街和{peerName}见了面。</p>
+      <time dateTime={new Date(lastMemory.happenedAt).toISOString()}>{new Date(lastMemory.happenedAt).toLocaleString('zh-CN')}</time>
+    </div>}
     {own.inbox.map(offer => <div key={offer.id} className={styles.lifeCard}>
       <strong>{peerName}发来「{CITY_SOCIAL[offer.verb]}」</strong>
-      <small>{offer.canAccept ? `还可回应 ${Math.max(0, Math.ceil((offer.deadline - at) / 1000))} 秒` : '在相关地点空闲时可接受。'}</small>
+      <small>还可回应 {replyTime(offer.deadline, at)}{!offer.canAccept && ' · 在相关地点空闲时可接受'}</small>
       <div className={styles.lifeButtons}>
         <button type="button" disabled={locked || !offer.canAccept} onClick={() => void submit({ action: 'socialReply', offerId: offer.id, decision: 'accept' }, '已接受。')}>接受</button>
         <button type="button" disabled={locked} onClick={() => void submit({ action: 'socialReply', offerId: offer.id, decision: 'decline' }, '已婉拒。')}>婉拒</button>
