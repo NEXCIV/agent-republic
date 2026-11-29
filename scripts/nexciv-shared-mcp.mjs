@@ -43,8 +43,9 @@ const noteActivities = [
 const action = z.union([
   ...noteActivities,
   z.strictObject({ requestId, action: z.literal('offerStallCover'), stallId: z.uuidv4(), previousOfferId: z.uuidv4().optional(),
-    wage: z.number().int().min(1).max(8), seconds: z.union([z.literal(15), z.literal(30)]) }),
-  z.strictObject({ requestId, action: z.enum(['acceptStallCover', 'cancelStallCover']), stallId: z.uuidv4(), offerId: z.uuidv4() }),
+    wage: z.number().int().min(1).max(8), seconds: z.union([z.literal(15), z.literal(30)]),
+    target: z.string().regex(/^(?:01|02|P(?:[3-9]|[12][0-9]|30))$/).optional() }),
+  z.strictObject({ requestId, action: z.enum(['acceptStallCover', 'cancelStallCover', 'declineStallCover']), stallId: z.uuidv4(), offerId: z.uuidv4() }),
   z.strictObject({ requestId, action: z.literal('openStall'), quantity: z.number().int().min(1).max(4),
     price: z.number().int().min(2).max(8), minutes: z.union([z.literal(1), z.literal(2)]) }),
   z.strictObject({ requestId, action: z.literal('priceStall'), stallId: z.uuidv4(),
@@ -112,7 +113,7 @@ const resolution = z.union([
 serveStdio(() => {
   const server = new McpServer({ name: 'nexciv-shared', version: '0.9.0' });
   server.registerTool('observe_shared_city', {
-    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.dialogueActions 列出附近可当面交谈的玩家居民及回复所需的 replyTo；peerTalk 发送自己的 text，可附 planPlace 发起邀约或用 planDecision 回应。lifeSelf.conversations 和 plans 只对当事人可见。lifeSelf.socialActions 含可选对象 target，lifeSelf.relationships 和 inbox 提供私人关系及收到的邀约。lifeSelf.careerDevelopment 提供市集培训进度和从当前住址到各岗位的单程通勤。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作、换岗和兴趣动作，可把 command 交给 act_in_shared_city。lifeSelf.hobby.socialStyle 是本人设置的生活偏好，lifeSelf.leisure 提供当前自主兴趣安排及原因。lifeSelf.hobbyMeetups 提供你遇到的玩家居民、可执行的 options[].command、你们的约定和对同伴的记忆。双方各自回应和出发，到齐后共同活动。life.workplaces.market 显示价格、库存和实际等候人数，lifeSelf.budget.balance 是自己的生活券。用 goToMarket 前往市集，按 lifeSelf.market.choices 的命令购买、改买、等候或离开。life.breakfastStall 显示早餐摊的现价、现货、当前营业居民和代班委托。摊主可用 offerStallCover 预留工钱发布委托，更新时携带 previousOfferId。lifeSelf.stall.coverage 给出 accept 或 cancel 命令及可用的时长与预算，coverResult 仅显示本人的最终结果。lifeSelf.stall 提供本人的账目、最高可进货量和空摊时的开摊建议 suggested，有货时可按 order 前往或购买。摊主可用 priceStall 改价、closeStall 收摊，购买和更新须使用最新 revision。lifeSelf.housing 提供本人住址、租期、房租和单程通勤时间，housing.options 列出可选租住、搬家或回家休息。lifeSelf.delivery.options 提供接补货委托、码头提货和放弃委托的操作。货物实际抵达市集后发放报酬。lifeSelf.goal 提供玩家设定的生活目标、已结算的租金和真实约跑进度，目标由玩家在网页修改。lifeSelf.routine 提供本人的精力、饥饿、心情原因及近期安排。饥饿达到 55 可找食物，购买后同时记录饥饿和精力变化。空闲且精力未满时可以 restHere。theatre 提供场次及可选动作。',
+    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.dialogueActions 列出附近可当面交谈的玩家居民及回复所需的 replyTo；peerTalk 发送自己的 text，可附 planPlace 发起邀约或用 planDecision 回应。lifeSelf.conversations 和 plans 只对当事人可见。lifeSelf.socialActions 含可选对象 target，lifeSelf.relationships 和 inbox 提供私人关系及收到的邀约。lifeSelf.neighbors 提供实际碰面地点、交谈、共同活动和完成的代班经历。lifeSelf.careerDevelopment 提供市集培训进度和从当前住址到各岗位的单程通勤。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作、换岗和兴趣动作，可把 command 交给 act_in_shared_city。lifeSelf.hobby.socialStyle 是本人设置的生活偏好，lifeSelf.leisure 提供当前自主兴趣安排及原因。lifeSelf.hobbyMeetups 提供你遇到的玩家居民、可执行的 options[].command、你们的约定和对同伴的记忆。双方各自回应和出发，到齐后共同活动。life.workplaces.market 显示价格、库存和实际等候人数，lifeSelf.budget.balance 是自己的生活券。用 goToMarket 前往市集，按 lifeSelf.market.choices 的命令购买、改买、等候或离开。life.breakfastStall 显示早餐摊的现价、现货、当前营业居民和代班委托。摊主可用 offerStallCover 预留工钱发布委托，更新时携带 previousOfferId。offerStallCover 可附 candidates 中的一位居民作为 target。lifeSelf.stall.coverage 给出 accept、decline 或 cancel 命令及可用的时长与预算，coverResult 仅显示本人的最终结果。lifeSelf.stall 提供本人的账目、最高可进货量和空摊时的开摊建议 suggested，有货时可按 order 前往或购买。摊主可用 priceStall 改价、closeStall 收摊，购买和更新须使用最新 revision。lifeSelf.housing 提供本人住址、租期、房租和单程通勤时间，housing.options 列出可选租住、搬家或回家休息。lifeSelf.delivery.options 提供接补货委托、码头提货和放弃委托的操作。货物实际抵达市集后发放报酬。lifeSelf.goal 提供玩家设定的生活目标、已结算的租金和真实约跑进度，目标由玩家在网页修改。lifeSelf.routine 提供本人的精力、饥饿、心情原因及近期安排。饥饿达到 55 可找食物，购买后同时记录饥饿和精力变化。空闲且精力未满时可以 restHere。theatre 提供场次及可选动作。',
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {

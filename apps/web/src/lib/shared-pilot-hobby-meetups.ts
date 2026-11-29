@@ -42,7 +42,8 @@ function reason(history?: History) {
   return '已经遇见，兴趣相同';
 }
 export function meetupView(state: MeetupState | undefined, hobbies: HobbyState | undefined, actor: Resident, now: number,
-  free: boolean, peers: Resident[], availableAt: (who: Resident) => number, distanceTo?: (who: Resident, point: CityPoint) => number, tired = false) {
+  free: boolean, peers: Resident[], availableAt: (who: Resident) => number, distanceTo?: (who: Resident, point: CityPoint) => number, tired = false,
+  affinity: (who: Resident) => number = () => 0) {
   const plans = (state?.plans ?? []).filter(p => participants(p).includes(actor));
   const memories = state?.memories[actor] ?? {};
   const preference = hobbies?.profiles[actor]?.preference;
@@ -70,7 +71,8 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
     const candidates = peers.filter(peer => actor !== peer && state?.met[key(actor,peer)] && hobbies?.profiles[peer]?.preference === preference
       && !state.plans.some(p => open(p) && participants(p).includes(peer))
       && !plans.some(p => participants(p).includes(peer) && (p.closedAt ?? 0) + 60_000 > now))
-      .sort((a,b) => score(b) - score(a) || Math.max(now, availableAt(a)) - Math.max(now, availableAt(b)) || a.localeCompare(b));
+      .sort((a,b) => score(b) - score(a) || Math.max(now, availableAt(a)) - Math.max(now, availableAt(b))
+        || affinity(b) - affinity(a) || a.localeCompare(b));
     const recent = hobbies?.profiles[actor]?.records.at(-1);
     const possiblePlaces = outings.filter(o => OUTINGS[o].hobby === preference);
     for (const peer of candidates) {
@@ -83,6 +85,8 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
         Number(OUTINGS[a].label === recent?.label) - Number(OUTINGS[b].label === recent?.label) || approach(a) - approach(b));
       for (const outing of places) {
         const why = [reason(memories[peer])];
+        const familiarity = affinity(peer);
+        if (familiarity) why.push(familiarity === 2 ? '对方以前帮我代班' : '以前聊过天');
         if (availableAt(peer) > now) why.push('对方已有安排，可协商时间');
         if (distanceTo && outing === places[0]) why.push('已考虑双方位置');
         add({ action: 'inviteHobby', target: peer, outing }, '邀请 ' + peer + ' · ' + OUTINGS[outing].label,

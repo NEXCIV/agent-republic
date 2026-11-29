@@ -36,6 +36,7 @@ import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, selectSocialStyle, updateHobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
+import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 
@@ -544,6 +545,7 @@ export class SharedPilotStore {
       if (details.socialStyle) selectSocialStyle(life.hobbies ??= emptyHobbies(), residentId, details.socialStyle);
       if (isLegacyResident(residentId)) life.relationships[residentId] = { familiarity: 0, trust: 0, tension: 0 };
       if (life.socialMemories) delete life.socialMemories[residentId];
+      if (life.neighborhood) forgetNeighbors(life.neighborhood, residentId, this.residentIds());
       for (const offer of life.offers) {
         if ((offer.from === residentId || offer.to === residentId) && offer.status === 'pending') offer.status = 'expired';
       }
@@ -632,10 +634,17 @@ export class SharedPilotStore {
       for (const who of claimed) {
         if (seedHunger(residentRoutine(social.life, who), at)) needsChanged = true;
       }
-      const present = cityResidents.filter(r => claimed.has(r.residentId) && !r.moving);
+      const present = cityResidents.filter(r => claimed.has(r.residentId) && !r.moving).map(resident => {
+        const move = this.lastMove(resident.residentId);
+        const home = move?.destination === 'residence' ? (JSON.parse(move.route_json) as ActivityRoute).homeId : undefined;
+        const place: EncounterPlace = home ?? move?.destination ?? 'plaza';
+        return { ...resident, place, arrived: move?.completed_at != null };
+      });
       for (const [i,a] of present.entries()) for (const b of present.slice(i+1)) {
-        if (localDistance(a.position,b.position) <= CITY_SOCIAL_RANGE &&
-          rememberEncounter(social.life.hobbyMeetups ??= emptyMeetups(), a.residentId, b.residentId)) hobbyChanged = true;
+        if (localDistance(a.position, b.position) > CITY_SOCIAL_RANGE) continue;
+        if (rememberEncounter(social.life.hobbyMeetups ??= emptyMeetups(), a.residentId, b.residentId)) hobbyChanged = true;
+        if ((a.arrived || b.arrived) && a.place === b.place &&
+          recordEncounter(social.life.neighborhood ??= {}, a.residentId, b.residentId, a.place, at)) needsChanged = true;
       }
       if (settleHobbyMeetups(social.life, at, (who, trip) => {
         const last = this.lastMove(who);

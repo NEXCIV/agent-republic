@@ -2,7 +2,7 @@ import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } 
 import { z } from 'zod';
 import { foodReserve, foodStock, MARKET_ITEMS, type WorkplaceState } from './shared-pilot-workplaces';
 
-import { coverProjection, stallOperator, type StallCover, type StallCoverReceipt } from './shared-pilot-stall-cover';
+import { coverAssigned, coverProjection, stallOperator, type StallCover, type StallCoverReceipt } from './shared-pilot-stall-cover';
 
 export const BREAKFAST_LABEL = '早餐摊';
 export const BREAKFAST_UNIT_COST = 2;
@@ -52,11 +52,13 @@ export function stallActive(market: BreakfastMarket | undefined, at: number) {
   return market?.active && at < market.active.closesAt ? market.active : undefined;
 }
 
-export function publicStall(market: BreakfastMarket | undefined, at: number) {
+export function publicStall(market: BreakfastMarket | undefined, at: number, viewer?: Resident) {
   const stall = stallActive(market, at);
   if (!stall) return null;
   const { id, seller, opensAt, closesAt, price, stock, revision } = stall;
-  return { id, seller, opensAt, closesAt, price, stock, revision, operator: stallOperator(stall), cover: coverProjection(stall.cover),
+  const cover = stall.cover;
+  const seesCover = !cover?.target || coverAssigned(cover) || viewer === seller || viewer === cover.target;
+  return { id, seller, opensAt, closesAt, price, stock, revision, operator: stallOperator(stall), cover: seesCover ? coverProjection(cover) : undefined,
     status: stall.arrived ? 'open' as const : 'travelling' as const };
 }
 
@@ -71,7 +73,7 @@ export function closeStall(market: BreakfastMarket, stall: ActiveStall, at: numb
 
 export function stallView(market: BreakfastMarket | undefined, workplace: WorkplaceState | undefined, actor: Resident,
   at: number, money: number, needsFood: boolean, free: boolean, distance: number, visitArrival?: number) {
-  const active = publicStall(market, at);
+  const active = publicStall(market, at, actor);
   const isSeller = active?.seller === actor;
   const report = market?.reports?.[actor];
   const purchase = market?.purchases?.[actor];

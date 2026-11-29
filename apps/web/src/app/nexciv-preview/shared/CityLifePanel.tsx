@@ -12,6 +12,7 @@ import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
+import { encounterLabel } from '../../../lib/shared-pilot-neighbors';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import styles from './shared.module.css';
 
@@ -291,10 +292,13 @@ function StallCoverCard({ own, active, names, at, connected }: {
   names: Record<string, string>; at: number; connected: boolean;
 }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
-  const [draft, setDraft] = useState<{ wage?: number; seconds?: typeof COVER_SECONDS[number] }>({});
+  type CoverTarget = NonNullable<OwnLifeView['stall']['coverage']['target']>;
+  const [draft, setDraft] = useState<{ wage?: number; seconds?: typeof COVER_SECONDS[number]; target?: CoverTarget | '' }>({});
   const view = own?.stall.coverage;
   const isOwner = own?.stall.isSeller;
-  const cover = active.cover;
+  const cover = own?.stall.active?.cover ?? active.cover;
+  const target = draft.target ?? view?.target ?? '';
+  const selected = view?.candidates.find(candidate => candidate.residentId === target);
   const pending = cover?.stage === 'offered' ? cover : undefined;
   const helper = cover?.helper ? names[cover.helper] ?? cover.helper : undefined;
   const duration = draft.seconds ?? pending?.seconds ?? COVER_SECONDS[1];
@@ -305,6 +309,8 @@ function StallCoverCard({ own, active, names, at, connected }: {
   return <section className={styles.lifeCard} aria-label="早餐摊代班">
     <strong>代班委托</strong>
     {pending && <p role="status">{pending.seconds} 秒 · 工钱 {pending.wage} 张 · 还可接单 {Math.ceil(Math.max(0, pending.expiresAt - at) / 1000)} 秒</p>}
+    {pending && view?.target && <small>{isOwner ? '已邀请' + (names[view.target] ?? view.target) : '摊主邀请你代班'}</small>}
+    {cover?.stage === 'declined' && <p role="status">{isOwner ? '对方婉拒，预留工钱已退回。' : '已婉拒这次代班。'}</p>}
     {cover?.stage === 'expired' && <p role="status">委托已到期，摊主继续营业。</p>}
     {cover?.stage === 'cancelled' && <p role="status">摊主已撤回委托。</p>}
     {cover?.stage === 'travelling' && <p role="status">{helper}正前往摊位，摊主继续营业。</p>}
@@ -315,11 +321,17 @@ function StallCoverCard({ own, active, names, at, connected }: {
       }}>接下代班</button>
       {view.walkSeconds !== undefined && <small>预计步行 {view.walkSeconds} 秒</small>}
     </div>}
+    {view?.decline && <div className={styles.lifeButtons}>
+      <button type="button" disabled={locked} onClick={() => {
+        if (view.decline) void submit(view.decline, '已婉拒代班。');
+      }}>婉拒代班</button>
+      {!view.accept && <small>当前安排或剩余时间不允许接班。</small>}
+    </div>}
     {isOwner && view && seconds && <details>
       <summary>{pending ? '调整工钱和时长' : '找人代班'}</summary>
       <form className={styles.stallSettings} onSubmit={event => {
         event.preventDefault();
-        void submit({ action: 'offerStallCover', stallId: active.id, previousOfferId: pending?.id, wage, seconds },
+        void submit({ action: 'offerStallCover', stallId: active.id, previousOfferId: pending?.id, wage, seconds, target: target || undefined },
           pending ? '已更新代班委托。' : '已发布委托并预留工钱。');
       }}>
         <div className={styles.stallFields}>
@@ -331,6 +343,16 @@ function StallCoverCard({ own, active, names, at, connected }: {
             {view.durations.map(value => <option key={value} value={value}>{value} 秒</option>)}
           </select></label>
         </div>
+        {view.candidates.length > 0 && <div className={styles.stallFields}>
+          <label>发给<select aria-label="代班邀请对象" value={target}
+            onChange={event => setDraft({ ...draft, target: event.target.value as CoverTarget | '' })}>
+            <option value="">公开委托</option>
+            {view.candidates.map(candidate => <option key={candidate.residentId} value={candidate.residentId}>
+              {names[candidate.residentId] ?? candidate.residentId}{!candidate.available && ' · 暂时没空'}
+            </option>)}
+          </select></label>
+          {selected && <small>{selected.reason.replace('替我', '替你')}</small>}
+        </div>}
         <small>发布时预留工钱，到期无人接单会退回。代班完成后自动收摊。</small>
         <div className={styles.lifeButtons}>
           <button type="submit" disabled={locked}>{pending ? '更新代班委托' : '发布代班委托'}</button>
@@ -522,20 +544,30 @@ function replyTime(deadline: number, at: number) {
 export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly = false }: LifeProps & { names: Record<string, string>; peer?: OwnLifeView['socialActions'][number]['command']['target']; inboxOnly?: boolean }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const { familiarity, trust, tension } = (peer && own.relationships[peer]) || own.relationship;
-  const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : '陌生';
+  const neighbor = peer ? own.neighbors[peer] : undefined;
+  const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : neighbor?.first ? '见过面' : '陌生';
+  const { accept: acceptCover, decline: declineCover } = own.stall.coverage;
+  const coverFrom = own.stall.active?.seller;
+  const invitation = declineCover && coverFrom && (!peer || peer === coverFrom) ? own.stall.active?.cover : undefined;
   const lastOffer = own.outbox.filter(offer => !peer || offer.to === peer).at(-1);
   const lastMemory = own.socialMemories.filter(memory => !peer || memory.peer === peer).at(-1);
   const withPeer = ({ from, to }: { from: string; to: string }) => !peer || from === peer || to === peer;
   const lines = own.conversations.filter(withPeer).slice(peer ? -16 : -3);
   const plans = own.plans.filter(withPeer).slice(-3);
 
-  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer && !lines.length && !plans.length) return null;
+  if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer && !lines.length && !plans.length && !invitation) return null;
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={inboxOnly ? '社交收件' : '居民社交'}>
     <h3>{inboxOnly ? '社交收件' : `与${peer && (names[peer] ?? peer)}互动`}</h3>
     {!inboxOnly && <>
       <div className={styles.lifeCard}>
         <strong>关系 · {relation}</strong>
         <small>熟悉 {familiarity} · 信任 {trust}{tension > 0 ? ` · 摩擦 ${tension}` : ''}</small>
+        {neighbor?.first && <small>在{encounterLabel(neighbor.first.place)}遇见</small>}
+        {neighbor?.greeted && <small>见面时打过招呼</small>}
+        {neighbor?.talkedAt !== undefined && <small>当面聊过天</small>}
+        {neighbor?.activity && <small>一起完成 · {neighbor.activity.label}</small>}
+        {neighbor && neighbor.coveredForMe > 0 && <small>对方替你完成了 {neighbor.coveredForMe} 次代班</small>}
+        {neighbor && neighbor.coveredForThem > 0 && <small>你替对方完成了 {neighbor.coveredForThem} 次代班</small>}
       </div>
       <div className={styles.lifeSocialOptions}>
         {own.socialActions.filter(option => option.command.target === peer).map(option => <div key={option.label}>
@@ -547,6 +579,16 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
         </div>)}
       </div>
     </>}
+    {invitation && declineCover && coverFrom && <div className={styles.lifeCard}>
+      <strong>{names[coverFrom] ?? coverFrom}邀请你代班</strong>
+      <small>{invitation.seconds} 秒 · 工钱 {invitation.wage} 张 · {replyTime(invitation.expiresAt, at)}内回应</small>
+      {!acceptCover && <small>当前安排或剩余时间不允许接班。</small>}
+      <div className={styles.lifeButtons}>
+        {acceptCover && <button type="button" disabled={locked}
+          onClick={() => void submit(acceptCover, '已接班，前往早餐摊。')}>接下代班</button>}
+        <button type="button" disabled={locked} onClick={() => void submit(declineCover, '已婉拒代班。')}>婉拒代班</button>
+      </div>
+    </div>}
     {lastOffer && <p className={styles.lifeMeta}>{names[lastOffer.to] ?? lastOffer.to} · {CITY_SOCIAL[lastOffer.verb]} · {
       lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
     }</p>}

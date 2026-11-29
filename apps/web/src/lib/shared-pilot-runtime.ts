@@ -226,6 +226,7 @@ export class SharedPilotRuntime {
       case 'restHere':
       case 'offerStallCover':
       case 'acceptStallCover':
+      case 'declineStallCover':
       case 'cancelStallCover':
       case 'openStall':
       case 'priceStall':

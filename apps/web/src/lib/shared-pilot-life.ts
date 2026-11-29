@@ -18,6 +18,7 @@ import { breakfastActions, BREAKFAST_LABEL, BREAKFAST_UNIT_COST, closeStall, pre
 import { COVER_WAIT_MS, coverAssigned, stallBusyUntil, stallCoverActions, stallCoverView } from './shared-pilot-stall-cover';
 import { isHobbySocialStyle, type HobbySocialStyle } from './shared-pilot-profiles';
 import { OUTINGS } from './shared-pilot-hobby-routes';
+import { encounterLabel, neighborPair, neighborView, neighborsOf, type Neighborhood } from './shared-pilot-neighbors';
 import { goalView, MAX_RENT_RESERVE, newGoalRecord, recordSharedRun, setLifeGoal, type LifeGoalsLedger } from './shared-pilot-goals';
 
 export const STARTER_TICKETS = 12;
@@ -105,6 +106,7 @@ export type LifeState = {
   tickets?: Partial<Record<Resident, number>>;
   hobbyMeetups?: MeetupState;
   socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
+  neighborhood?: Neighborhood;
 };
 type PairContext = { canTalk: boolean; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
 export type LifeContext = { commute?: (home: HomeId, job: JobId, who: Resident) => number | undefined;
@@ -181,7 +183,12 @@ const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[wh
   life.supplyDeliveries?.[who]?.stage === 'toPier' || life.supplyDeliveries?.[who]?.stage === 'toMarket'
     ? life.supplyDeliveries[who]?.arrivesAt ?? 0 : 0);
 function ownMeetups(life: LifeState, actor: Resident, now: number, context: LifeContext) {
-  return meetupView(life.hobbyMeetups, life.hobbies, actor, now, Boolean(context.free[actor]), context.peers, who => availableAt(life,who), context.distanceTo, routineOf(life.routines, actor).energy <= REST_THRESHOLD);
+  return meetupView(life.hobbyMeetups, life.hobbies, actor, now, Boolean(context.free[actor]), context.peers, who => availableAt(life,who),
+    context.distanceTo, routineOf(life.routines, actor).energy <= REST_THRESHOLD, peer => {
+      const memory = neighborView(life.neighborhood, actor, peer);
+      if (memory?.coveredForMe) return 2;
+      return memory?.talkedAt === undefined ? 0 : 1;
+    });
 }
 
 export function settleHobbyMeetups(life: LifeState, at: number, arrived: (who: Resident, trip: string) => number | undefined) {
@@ -194,6 +201,7 @@ export function settleHobbyMeetups(life: LifeState, at: number, arrived: (who: R
     }
     if (success) {
       changeRelationship(life, from, to, 'invite');
+      neighborPair(life.neighborhood ??= {}, from, to).activity = { label: OUTINGS[outing].label, at: closedAt! };
       if (OUTINGS[outing].hobby === 'run') {
         recordSharedRun(life.goals, from, to, closedAt!);
         recordSharedRun(life.goals, to, from, closedAt!);
@@ -233,18 +241,19 @@ function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
     .sort((a, b) => a.happenedAt - b.happenedAt).slice(-30);
 }
 
-function releaseCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number, stage: 'expired' | 'cancelled') {
+function releaseCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number, stage: 'expired' | 'cancelled' | 'declined') {
   const cover = stall.cover;
-  if (!cover || cover.stage === 'expired' || cover.stage === 'cancelled') return;
-  const { id, wage, seconds, expiresAt, attempt } = cover;
-  const helper = coverAssigned(cover) ? cover.helper : undefined;
+  if (!cover || cover.stage === 'expired' || cover.stage === 'cancelled' || cover.stage === 'declined') return;
+  const { id, wage, seconds, expiresAt, attempt, target } = cover;
+  const helper = coverAssigned(cover) ? cover.helper : target;
   (life.tickets ??= {})[stall.seller] = balanceOf(life, stall.seller) + wage;
   const results = market.coverResults ??= {};
   results[stall.seller] = { role: 'owner', status: stage, wage, at, partner: helper };
   if (helper) results[helper] = { role: 'helper', status: stage, wage, at, partner: stall.seller };
-  recordRoutine(residentRoutine(life, stall.seller), at, stage === 'cancelled' ? '撤回代班委托，退回工钱' : '代班未开始，退回预留工钱',
-    { ticketChange: wage });
-  stall.cover = { id, wage, seconds, expiresAt, attempt, stage };
+  const text = stage === 'declined' ? '对方婉拒了代班，退回预留工钱'
+    : stage === 'cancelled' ? '撤回代班委托，退回工钱' : '代班未开始，退回预留工钱';
+  recordRoutine(residentRoutine(life, stall.seller), at, text, { ticketChange: wage });
+  stall.cover = { id, wage, seconds, expiresAt, attempt, stage, target };
 }
 
 function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number,
@@ -275,6 +284,9 @@ function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: 
     results[helper] = { role: 'helper', status: 'completed', wage, at: endsAt, partner: stall.seller };
     results[stall.seller] = { role: 'owner', status: 'completed', wage, at: endsAt, partner: helper };
     recordRoutine(residentRoutine(life, helper), endsAt, '完成早餐摊代班', { ticketChange: wage });
+    const pair = neighborPair(life.neighborhood ??= {}, stall.seller, helper);
+    (pair.covers ??= {})[helper] = (pair.covers?.[helper] ?? 0) + 1;
+    changeRelationship(life, helper, stall.seller, 'help');
     delete stall.cover;
     return true;
   }
@@ -300,6 +312,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     log(life, { kind: 'PLAN_FULFILLED', residentId: plan.from, target: plan.to, happenedAt: at,
       text: `${plan.from} 和 ${plan.to} 都已抵达${CITY_PLACES[plan.place]}，完成了两人的约定。` });
     changeRelationship(life, plan.from, plan.to, 'invite');
+    neighborPair(life.neighborhood ??= {}, plan.from, plan.to).activity = { label: '在' + CITY_PLACES[plan.place] + '赴约', at };
   });
   if (migrateFoodStock(life.workplaces, at)) changed = true;
   const breakfast = life.breakfast;
@@ -395,6 +408,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     if (offer.status !== 'meeting' || offer.meetAt === undefined || at < offer.meetAt) continue;
     offer.status = 'accepted';
     changeRelationship(life, offer.from, offer.to, 'invite');
+    neighborPair(life.neighborhood ??= {}, offer.from, offer.to).activity = { label: '在咖啡街见面', at: offer.meetAt };
     const memories = life.socialMemories ??= {};
     for (const resident of [offer.from, offer.to]) {
       const memory: SocialMemory = {
@@ -546,7 +560,10 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     }
     case 'offerStallCover': {
       const stall = stallActive(life.breakfast, at);
-      const { durations, maxWage } = ownStallCover(life, actor, at, context);
+      const { durations, maxWage, candidates } = ownStallCover(life, actor, at, context);
+      if (action.target && !candidates.some(candidate => candidate.residentId === action.target)) {
+        throw new LifeActionError('CONFLICT', '请选择认识的居民，或公开发布代班委托。');
+      }
       const pending = stall?.cover?.stage === 'offered' ? stall.cover : undefined;
       if (!stall || stall.id !== action.stallId || action.previousOfferId !== pending?.id
         || !durations.includes(action.seconds) || action.wage > maxWage) {
@@ -556,8 +573,8 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       (life.tickets ??= {})[actor] = balanceOf(life, actor) + adjustment;
       stall.cover = { id: effects.newId(), stage: 'offered', wage: action.wage, seconds: action.seconds,
         expiresAt: Math.min(at + COVER_WAIT_MS, stall.closesAt - action.seconds * 1000),
-        attempt: pending?.attempt ?? (stall.cover?.attempt ?? 0) + 1 };
-      recordRoutine(residentRoutine(life, actor), at, pending ? '更新早餐摊代班委托' : '发布早餐摊代班委托',
+        attempt: pending?.attempt ?? (stall.cover?.attempt ?? 0) + 1, target: action.target };
+      recordRoutine(residentRoutine(life, actor), at, pending ? '更新早餐摊代班委托' : action.target ? '向熟人发出代班邀请' : '发布早餐摊代班委托',
         { ticketChange: adjustment, reason });
       break;
     }
@@ -568,6 +585,16 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         throw new LifeActionError('CONFLICT', '该委托已更新或已有帮工接班。');
       }
       releaseCover(life, life.breakfast!, stall, at, 'cancelled');
+      break;
+    }
+    case 'declineStallCover': {
+      const stall = stallActive(life.breakfast, at);
+      const { decline } = ownStallCover(life, actor, at, context);
+      if (!stall || decline?.stallId !== action.stallId || decline.offerId !== action.offerId) {
+        throw new LifeActionError('CONFLICT', '这条邀请已变化，或没有发给你。');
+      }
+      releaseCover(life, life.breakfast!, stall, at, 'declined');
+      recordRoutine(residentRoutine(life, actor), at, '婉拒早餐摊代班邀请', { reason });
       break;
     }
     case 'acceptStallCover': {
@@ -860,6 +887,11 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       const issue = recordTalk(life.dialogues ??= {}, actor, action, at, id);
       if (issue) throw new LifeActionError('CONFLICT', issue);
       receipt.lineId = id;
+      if (action.replyTo) {
+        const pair = neighborPair(life.neighborhood ??= {}, actor, peer);
+        if (pair.talkedAt === undefined) changeRelationship(life, actor, peer, 'greet');
+        pair.talkedAt = at;
+      }
       const plan = action.planDecision === 'accept' ? life.dialogues[dialogueKey(actor, peer)]?.plans.find(p => p.status === 'agreed') : undefined;
       log(life, { ...baseEvent, target: peer, kind: plan ? 'PLAN_AGREED' : 'PEER_SPOKE', text: plan
         ? `${actor} 与 ${peer} 约好前往${CITY_PLACES[plan.place]}。`
@@ -874,6 +906,8 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (issue) throw new LifeActionError(action.verb !== 'invite' && !pair.near ? 'UNREACHABLE' : 'CONFLICT', issue);
       life.contacts[contactKey(actor, peer, action.verb)] = at;
       if (isDirect(action.verb)) {
+        if (action.verb === 'greet' && pair.playerPair) neighborPair(life.neighborhood ??= {}, actor, peer).greeted = true;
+        if (action.verb === 'greet' && reason) recordRoutine(residentRoutine(life, actor), at, '和邻居打招呼', { reason });
         changeRelationship(life, actor, peer, action.verb);
         log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
       } else {
@@ -963,8 +997,20 @@ function ownHousing(life: LifeState, actor: Resident, at: number, context: LifeC
 }
 
 function ownStallCover(life: LifeState, actor: Resident, at: number, context: LifeContext) {
-  return stallCoverView(stallActive(life.breakfast, at), actor, at, balanceOf(life, actor), Boolean(context.free[actor]),
+  const stall = stallActive(life.breakfast, at);
+  const view = stallCoverView(stall, actor, at, balanceOf(life, actor), Boolean(context.free[actor]),
     context.coverageDistance?.(actor) ?? Infinity);
+  const candidates = stall?.seller === actor && view.durations.length ? context.peers.flatMap(residentId => {
+    if (residentId === actor || !context.pair(actor, residentId).playerPair) return [];
+    const memory = neighborView(life.neighborhood, actor, residentId);
+    if (!memory) return [];
+    const walkSeconds = Math.ceil((context.coverageDistance?.(residentId) ?? Infinity) / 4) + 1;
+    const available = Boolean(context.free[residentId]) && at + (walkSeconds + view.durations[0]!) * 1000 <= stall.closesAt;
+    const reason = memory.coveredForMe ? '以前替我代过班' : memory.activity ? '以前一起完成过活动'
+      : memory.talkedAt !== undefined ? '之前聊过天' : '之前遇见过';
+    return [{ residentId, available, reason, covers: memory.coveredForMe }];
+  }).sort((a, b) => Number(b.available) - Number(a.available) || b.covers - a.covers) : [];
+  return { ...view, candidates };
 }
 
 function ownStall(life: LifeState, actor: Resident, at: number, context: LifeContext) {
@@ -1020,7 +1066,7 @@ function autonomousInterest(hobby: ReturnType<typeof ownHobby>, meetups: ReturnT
 function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free: boolean, options: ReturnType<typeof lifeOptions>,
   hobby: ReturnType<typeof ownHobby>, meetups: ReturnType<typeof ownMeetups>, market: ReturnType<typeof ownMarket>,
   marketDistance: number, delivery: ReturnType<typeof ownDelivery>, housing: ReturnType<typeof ownHousing>, homeDistance: number,
-  stall: ReturnType<typeof ownStall>, stallDistance: number): NextActivity | undefined {
+  stall: ReturnType<typeof ownStall>, stallDistance: number, nearbyResidents: readonly Resident[]): NextActivity | undefined {
   const routine = routineOf(life.routines, actor);
   if (!routine.enabled) return;
   const career = life.careers[actor]!;
@@ -1033,11 +1079,16 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     if (cover?.stage === 'travelling') return { label: '继续营业，等帮工到场' };
     if (stall.auto && stock === 0) return { label: '收摊', reason: '面包已售罄', command: { action: 'closeStall', stallId: id, revision } };
     if (stall.auto && routine.energy <= REST_THRESHOLD && stall.coverage.durations.includes(15)) {
+      const fallback = cover?.target && (cover.stage === 'declined' || cover.stage === 'expired') && cover.attempt < 2;
       const retry = cover?.stage === 'expired' && cover.attempt < 2 && stock >= 2;
-      const wage = retry ? cover.wage + 1 : 2;
-      if ((!cover || retry) && stall.coverage.maxWage >= wage) return { label: retry ? '提高工钱重新找代班' : '找居民代班',
-        reason: retry ? '第一份委托无人接，摊位还有库存和营业时间' : '精力偏低，希望有人接班后能去休息',
-        command: { action: 'offerStallCover', stallId: id, wage, seconds: 15 } };
+      const wage = retry && !fallback ? cover.wage + 1 : 2;
+      if ((!cover || retry || fallback) && stall.coverage.maxWage >= wage) {
+        const candidate = !cover ? stall.coverage.candidates.find(peer => peer.available && peer.covers > 0) : undefined;
+        return { label: candidate ? '请熟人代班' : fallback ? '公开找人代班' : retry ? '提高工钱重新找代班' : '找居民代班',
+          reason: candidate?.reason ?? (fallback ? '熟人未接班，试试公开委托' : retry
+            ? '第一份委托无人接，摊位还有库存和营业时间' : '精力偏低，希望有人接班后能去休息'),
+          command: { action: 'offerStallCover', stallId: id, wage, seconds: 15, ...(candidate && { target: candidate.residentId }) } };
+      }
     }
     return { label: status === 'travelling' ? '前往早餐摊准备营业' : '经营早餐摊',
       reason: cover?.stage === 'expired' ? '代班工钱已退回，继续营业到收摊' : undefined };
@@ -1122,6 +1173,9 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   if (stall.coverage.accept && stall.coverage.recommended) {
     return { label: '接下早餐摊代班', reason: '有空到场，工钱与路程和时长相称', command: stall.coverage.accept };
   }
+  if (stall.coverage.decline && !stall.coverage.accept) {
+    return { label: '婉拒代班邀请', reason: '剩余时间不足以赶到并完成代班', command: stall.coverage.decline };
+  }
   if (!hungry && routineView(routine, at).mood?.kind === 'disappointed') {
     const solo = chooseAutonomousHobby(hobby, at, false);
     const option = hobby.options.find(choice => choice.command === solo);
@@ -1149,11 +1203,23 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     return { label: '应聘' + CITY_JOBS[jobId].title, reason: hobby.preference === 'photo' ? '巡护时可以熟悉北岸的取景点'
       : hobby.preference === 'run' ? '市集离广场跑线近' : '附近咖啡摊有空缺', command: { action: 'applyJob', jobId } };
   }
-  return autonomousInterest(hobby, meetups, at, false) ?? { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
+  const leisure = autonomousInterest(hobby, meetups, at, false);
+  if (leisure) return leisure;
+  if (!hungry && hobby.socialStyle !== 'solo') {
+    for (const option of options.socialActions) {
+      const { target, verb } = option.command;
+      if (verb !== 'greet' || option.reason || !nearbyResidents.includes(target)) continue;
+      const memory = neighborView(life.neighborhood, actor, target);
+      if (memory?.first && !memory.greeted && memory.talkedAt === undefined) {
+        return { ...option, label: '和附近的居民打招呼', reason: '在' + encounterLabel(memory.first.place) + '遇见过这位居民' };
+      }
+    }
+  }
+  return { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
-  const neighbors = context.peers.filter(peer => peer !== actor && context.pair(actor, peer).canTalk);
+  const nearbyResidents = context.peers.filter(peer => peer !== actor && context.pair(actor, peer).canTalk);
   const options = lifeOptions(life, actor, at, context, input);
   const free = Boolean(context.free[actor]);
   const hobby = ownHobby(life.hobbies, actor, at, free);
@@ -1163,11 +1229,12 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const housing = ownHousing(life, actor, at, context);
   const stall = ownStall(life, actor, at, context);
   const homeDistance = housing.lease ? context.homeDistance?.(actor, housing.lease.homeId) ?? Infinity : Infinity;
-  return { ...dialogueView(life.dialogues, actor, neighbors, at), ...options,
+  return { ...dialogueView(life.dialogues, actor, nearbyResidents, at), ...options,
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
+    neighbors: neighborsOf(life.neighborhood, actor, context.peers),
     goal: goalView(life.goals, actor, housing.lease?.homeId), hobby, hobbyMeetups, leisure: autonomousInterest(hobby, hobbyMeetups, at, true), market, delivery, housing, stall, budget: { balance: balanceOf(life, actor) },
-    routine: { ...routineView(routineOf(life.routines, actor), at), next: nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity, delivery, housing, homeDistance, stall, context.stallDistance?.(actor) ?? Infinity) },
+    routine: { ...routineView(routineOf(life.routines, actor), at), next: nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity, delivery, housing, homeDistance, stall, context.stallDistance?.(actor) ?? Infinity, nearbyResidents) },
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };

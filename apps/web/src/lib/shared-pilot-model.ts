@@ -381,12 +381,17 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
       return [{ id: 'wait', label: status === 'travelling' ? '继续走到早餐摊' : '等帮工到场交接' }];
     }
     const coverageChoices: Choice[] = [];
+    const familiar = stall.coverage.candidates.find(candidate => candidate.available && candidate.covers > 0);
     for (const seconds of stall.coverage.durations) {
       for (const wage of [2, 4]) {
         if (wage > stall.coverage.maxWage || (cover?.stage === 'offered' && wage <= cover.wage)) continue;
         coverageChoices.push({ id: 'cover:offer:' + seconds + ':' + wage, label: '请居民代班 ' + seconds + ' 秒，工钱 ' + wage + ' 张',
           command: { action: 'offerStallCover', stallId, wage, seconds, requestId: randomUUID(),
             ...(cover?.stage === 'offered' ? { previousOfferId: cover.id } : {}) } });
+        if (familiar && !cover) coverageChoices.push({
+          id: 'cover:invite:' + seconds + ':' + wage, label: '邀请 ' + familiar.residentId + ' 代班 ' + seconds + ' 秒，工钱 ' + wage + ' 张 · ' + familiar.reason,
+          command: { action: 'offerStallCover', stallId, wage, seconds, target: familiar.residentId, requestId: randomUUID() },
+        });
       }
     }
     if (stall.coverage.cancel) coverageChoices.push({ id: 'cover:cancel', label: '撤回代班委托并退回预留工钱',
@@ -431,6 +436,8 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
     choices.push({ id: 'cover:accept', label: '接早餐摊代班 ' + seconds + ' 秒，工钱 ' + wage + ' 张，预计步行 ' + stall.coverage.walkSeconds + ' 秒',
       command: { ...stall.coverage.accept, requestId: randomUUID() } });
   }
+  if (stall?.coverage.decline) choices.push({ id: 'cover:decline', label: '婉拒这次早餐摊代班邀请',
+    command: { ...stall.coverage.decline, requestId: randomUUID() } });
   if (stall?.order && stall.active) {
     choices.push({ id: 'stall:' + stall.order.action, label: (stall.order.action === 'buyStall' ? '买一份早餐面包' : '去早餐摊买面包')
       + ' · ' + stall.active.price + ' 张生活券', command: { ...stall.order, requestId: randomUUID() } });
@@ -531,6 +538,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       lastResult: observation.fishing.visits.filter(visit => visit.residentId === observation.viewerResidentId && visit.result).at(-1)?.result?.text },
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
+      neighbors: observation.lifeSelf.neighbors,
       relationships: observation.lifeSelf.relationships, recent: observation.life.events.slice(-5).map(event => event.text),
       workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       conversations: observation.lifeSelf.conversations.slice(-12), plans: observation.lifeSelf.plans.slice(-8),
@@ -575,7 +583,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'When considering a job change, compare actual one-way commute estimates, interests, and abilities earned from earlier shifts. Stay in the current job when there is no good reason to change. A trained market clerk may be able to restock two different shelves when both need stock.',
       'Housing has a paid lease period. Compare the rent, your budget and estimated work commute. At home, rest after travelling there. Keep at least enough tickets for basic needs when possible.',
       'At a breakfast stall, buy only if you need food and the price is worth it. As the seller, compare sales, remaining stock, price and your last report when deciding whether to change the price, stay open or close.',
-      'You may choose a substitute for a breakfast stall you are operating. Use the offered terms, time remaining and inventory. If you are looking at another resident’s offer, compare the wage, travel time and other commitments. Payment occurs after the shift ends.',
+      'You may choose a substitute for a breakfast stall you are operating. Consider neighbors who previously completed cover for you. The recipient makes their own decision based on pay, travel time and other commitments. The city records completed cover after the shift ends.',
       'A market supply delivery earns life tickets when the crate arrives. An accepted delivery requires visiting the pier, then choosing to load before the final leg. Use the offered choices.',
       'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. Food reduces hunger and can restore energy. If you cannot afford food, consider paid work or a free rest for fatigue.',
       'When choosing leisure, consider your preferred social style. A solo resident enjoys independent outings, and a social resident looks for available familiar companions. Respect existing plans and the other resident’s decision.',

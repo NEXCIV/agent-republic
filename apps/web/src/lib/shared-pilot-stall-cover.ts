@@ -1,4 +1,4 @@
-import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
+import { SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
 
 export const COVER_SECONDS = [15, 30] as const;
@@ -11,19 +11,21 @@ const stallId = z.string().uuid();
 const offerId = z.string().uuid();
 export const stallCoverActions = [
   z.object({ action: z.literal('offerStallCover'), requestId, stallId, previousOfferId: offerId.optional(),
-    wage: z.number().int().min(1).max(COVER_MAX_WAGE), seconds: z.union([z.literal(15), z.literal(30)]) }).strict(),
+    wage: z.number().int().min(1).max(COVER_MAX_WAGE), seconds: z.union([z.literal(15), z.literal(30)]),
+    target: z.custom<Resident>(value => SHARED_CITY_RESIDENT_IDS.some(id => id === value)).optional() }).strict(),
   z.object({ action: z.literal('acceptStallCover'), requestId, stallId, offerId }).strict(),
   z.object({ action: z.literal('cancelStallCover'), requestId, stallId, offerId }).strict(),
+  z.object({ action: z.literal('declineStallCover'), requestId, stallId, offerId }).strict(),
 ] as const;
 
 type Terms = {
-  id: string; wage: number; seconds: typeof COVER_SECONDS[number]; expiresAt: number; attempt: number;
+  id: string; wage: number; seconds: typeof COVER_SECONDS[number]; expiresAt: number; attempt: number; target?: Resident;
 };
 type Assignment = { helper: Resident; tripId: string; arrivesAt: number; endsAt: number };
-export type StallCover = Terms & ({ stage: 'offered' | 'expired' | 'cancelled' } | (Assignment & { stage: 'travelling' | 'covering' }));
+export type StallCover = Terms & ({ stage: 'offered' | 'expired' | 'cancelled' | 'declined' } | (Assignment & { stage: 'travelling' | 'covering' }));
 type CoverStall = { id: string; seller: Resident; arrived: boolean; closesAt: number; stock: number; cover?: StallCover };
 export type StallCoverReceipt = {
-  role: 'owner' | 'helper'; status: 'expired' | 'cancelled' | 'completed'; wage: number; at: number; partner?: Resident;
+  role: 'owner' | 'helper'; status: 'expired' | 'cancelled' | 'declined' | 'completed'; wage: number; at: number; partner?: Resident;
 };
 
 export function coverAssigned(cover: StallCover | undefined): cover is StallCover & Assignment {
@@ -57,10 +59,14 @@ export function stallCoverView(stall: CoverStall | undefined, actor: Resident, a
   const durations = stall?.arrived && stall.stock > 0 && isOwner && !assigned && maxWage > 0
     ? COVER_SECONDS.filter(seconds => at + seconds * 1000 + COVER_MIN_NOTICE_MS <= stall.closesAt) : [];
   const walkSeconds = Math.ceil(distance / 4) + 1;
-  const accept = stall?.arrived && stall.stock > 0 && pending && !isOwner && free && at + (walkSeconds + cover.seconds) * 1000 <= stall.closesAt
+  const recipient = pending && cover.target === actor;
+  const accept = stall?.arrived && stall.stock > 0 && pending && (!cover.target || recipient) && !isOwner && free
+    && at + (walkSeconds + cover.seconds) * 1000 <= stall.closesAt
     ? { action: 'acceptStallCover' as const, stallId: stall.id, offerId: cover.id } : undefined;
+  const decline = stall && recipient ? { action: 'declineStallCover' as const, stallId: stall.id, offerId: cover.id } : undefined;
   const cancel = stall && pending && isOwner
     ? { action: 'cancelStallCover' as const, stallId: stall.id, offerId: cover.id } : undefined;
   const recommended = accept && pending && cover.wage >= Math.max(2, Math.ceil((cover.seconds + walkSeconds) / 12));
-  return { durations, maxWage, accept, cancel, recommended, walkSeconds: Number.isFinite(walkSeconds) ? walkSeconds : undefined };
+  return { durations, maxWage, accept, cancel, decline, target: pending && (isOwner || recipient) ? cover.target : undefined,
+    recommended, walkSeconds: Number.isFinite(walkSeconds) ? walkSeconds : undefined };
 }
