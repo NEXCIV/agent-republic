@@ -980,6 +980,140 @@ sqliteTest('exchanges leisure plans when two otherwise identical residents swap 
   } finally { t.close(); }
 });
 
+sqliteTest('settles real breakfast profit before it can pay a personal rent goal', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('禾心', 'service');
+    const b = await t.claim('小汐', 'citizen');
+    const act = (cookie: string, action: object) => t.change({ requestId: randomUUID(), ...action }, cookie);
+    const send = async (cookie: string, action: object) => {
+      const response = await act(cookie, action);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    expect((await act('', { action: 'setLifeGoal', goal: 'rent' })).status).toBe(401);
+    expect((await act(a.cookie, { action: 'setLifeGoal', goal: 'rent', reserved: 99 })).status).toBe(400);
+    await send(a.cookie, { action: 'setLifeGoal', goal: 'rent' });
+    expect((await t.get()).life).not.toHaveProperty('goal');
+    expect((await own(a.cookie)).goal).toMatchObject({ current: 'rent', rent: { reserved: 0 } });
+    await send(b.cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+    t.advanceTo((await own(b.cookie)).hobby.activity.endsAt);
+    await send(a.cookie, { action: 'openStall', quantity: 1, price: 5, minutes: 2 });
+    const initial = (await t.get()).life.breakfastStall;
+    t.advanceTo(initial.opensAt);
+    await send(b.cookie, { action: 'visitStall', stallId: initial.id });
+    const arrived = (await t.get()).residents[1].movement.arrivesAt;
+    t.advanceTo(arrived);
+    t.restart();
+    const beforeSale = readFileSync(t.file);
+
+    await send(a.cookie, { action: 'priceStall', stallId: initial.id, revision: initial.revision, price: 2 });
+    const cheaper = (await t.get()).life.breakfastStall;
+    await send(b.cookie, { action: 'buyStall', stallId: cheaper.id, revision: cheaper.revision });
+    t.advanceTo(cheaper.closesAt);
+    const even = await own(a.cookie);
+    expect(even.stall.report.balance).toBe(0);
+    expect(even.goal.rent.reserved).toBe(0);
+    expect(even.budget.balance).toBe(12);
+
+    t.restart();
+    writeFileSync(t.file, beforeSale);
+    t.advanceTo(arrived);
+    const pay = { action: 'buyStall', stallId: initial.id, revision: initial.revision, requestId: randomUUID() };
+    await send(b.cookie, pay);
+    await send(b.cookie, pay);
+    expect((await own(b.cookie)).budget.balance).toBe(7);
+    expect((await own(a.cookie)).budget.balance).toBe(10);
+    expect((await own(a.cookie)).goal.rent.reserved).toBe(0);
+    const final = (await t.get()).life.breakfastStall;
+    await send(a.cookie, { action: 'closeStall', stallId: final.id, revision: final.revision });
+    const settled = await own(a.cookie);
+    expect(settled.stall.report.balance).toBe(3);
+    expect(settled.budget.balance).toBe(12);
+    expect(settled.goal.rent.reserved).toBe(3);
+    expect(settled.goal.rent.paid).toBeUndefined();
+
+    t.restart();
+    const baseline = readFileSync(t.file);
+    await send(a.cookie, { action: 'setLifeGoal', goal: 'none' });
+    expect((await own(a.cookie)).budget.balance).toBe(15);
+    expect((await own(a.cookie)).goal.rent.reserved).toBe(0);
+    t.restart();
+    writeFileSync(t.file, baseline);
+    await send(a.cookie, { action: 'setRoutine', enabled: true });
+    expect((await own(a.cookie)).routine.next).toMatchObject({ reason: expect.stringContaining('经营盈利'),
+      command: { action: 'rentHome', homeId: 'garden' } });
+    t.tick();
+    const paid = await own(a.cookie);
+    expect(paid.housing.lease.homeId).toBe('garden');
+    expect(paid.goal.rent).toMatchObject({ reserved: 0, paid: { homeId: 'garden', amount: 3 } });
+    expect(paid.budget.balance).toBe(12);
+    t.restart();
+    expect((await own(a.cookie)).goal.rent).toEqual(paid.goal.rent);
+    expect((await own(b.cookie)).goal.rent.paid).toBeUndefined();
+  } finally { t.close(); }
+});
+
+sqliteTest('swaps goal-driven choices and confirms a fixed running partner after two actual outings', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('晨星', 'citizen', 'run');
+    const b = await t.claim('嘉树', 'builder', 'run');
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    for (const { cookie } of [a,b]) {
+      await send(cookie, { action: 'rentHome', homeId: 'garden' });
+      await send(cookie, { action: 'setStallAuto', enabled: true });
+    }
+    const times = (await t.get()).residents.map((r: { movement: { arrivesAt: number } }) => r.movement.arrivesAt);
+    t.advanceTo(Math.max(...times));
+    for (const { cookie } of [a,b]) await send(cookie, { action: 'setRoutine', enabled: true });
+    const compare = async (runner: string, trader: string) => {
+      await send(runner, { action: 'setLifeGoal', goal: 'runningBuddy' });
+      await send(trader, { action: 'setLifeGoal', goal: 'rent' });
+      const running = await own(runner), trading = await own(trader);
+      expect(running.routine.energy).toBe(trading.routine.energy);
+      expect(running.routine.hunger).toBe(trading.routine.hunger);
+      expect(running.budget.balance).toBe(trading.budget.balance);
+      expect(running.routine.next.command.action).toBe('inviteHobby');
+      expect(trading.routine.next.command.action).toBe('openStall');
+    };
+    await compare(b.cookie, a.cookie);
+    await compare(a.cookie, b.cookie);
+
+    const completeOuting = async () => {
+      const next = (await own(a.cookie)).routine.next;
+      expect(next.command.action).toBe('inviteHobby');
+      await send(a.cookie, next.command);
+      let plan = (await own(b.cookie)).hobbyMeetups.plans.at(-1);
+      expect((await own(a.cookie)).goal.running.runs['02'] ?? 0).toBeLessThan(2);
+      await send(b.cookie, { action: 'replyHobby', offerId: plan.id, revision: plan.revision, decision: 'accept' });
+      plan = (await own(a.cookie)).hobbyMeetups.plans.at(-1);
+      for (const { cookie } of [a,b]) await send(cookie, { action: 'attendHobby', offerId: plan.id, revision: plan.revision });
+      const arrivals = (await t.get()).residents.map((r: { movement: { arrivesAt: number } }) => r.movement.arrivesAt);
+      t.advanceTo(Math.max(...arrivals));
+      const active = (await own(a.cookie)).hobbyMeetups.plans.at(-1);
+      expect(active.status).toBe('active');
+      t.advanceTo(active.endsAt);
+      return (await own(a.cookie)).hobbyMeetups.plans.at(-1).closedAt;
+    };
+    const first = await completeOuting();
+    expect((await own(a.cookie)).goal.running).toMatchObject({ runs: { '02': 1 } });
+    expect((await own(a.cookie)).goal.running.buddy).toBeUndefined();
+    t.restart();
+    t.advanceTo(first + 60_001);
+    expect((await own(a.cookie)).routine.next.reason).toContain('再约');
+    await completeOuting();
+    expect((await own(a.cookie)).goal.running).toMatchObject({ runs: { '02': 2 }, buddy: { peer: '02' } });
+    expect((await own(b.cookie)).hobbyMeetups.memories['01'].completed).toBe(2);
+    t.restart();
+    expect((await own(a.cookie)).goal.running.runs['02']).toBe(2);
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

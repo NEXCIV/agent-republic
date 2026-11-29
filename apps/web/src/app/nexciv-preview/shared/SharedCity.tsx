@@ -331,7 +331,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               }}>我的住处</button>}</div>
               {lifeProps && !(panel === 'directory' && selectedResident && selectedResident !== id) &&
                 <ResidentSocialPanel {...lifeProps} names={residentNames} inboxOnly />}
-              {lifeProps && profile && <RoutinePanel {...lifeProps} residentKey={[id,profile.name,profile.avatar].join(':')}
+              {lifeProps && profile && <RoutinePanel {...lifeProps} names={residentNames} residentKey={[id,profile.name,profile.avatar].join(':')}
                 usesRules={engine?.driver === 'RULES'} />}
               <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'}
                 routineRules={engine?.driver === 'RULES' && lifeProps?.own.routine.enabled} />

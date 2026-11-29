@@ -23,13 +23,13 @@ export type HousingState = { lease?: Lease; rest?: HomeRest };
 export type HousingLedger = Partial<Record<Resident, HousingState>>;
 
 export function housingView(state: HousingState | undefined, at: number, balance: number, energy: number,
-  free: boolean, commute: (home: HomeId) => number | undefined) {
+  free: boolean, commute: (home: HomeId) => number | undefined, reservedRent = 0) {
   const lease = state?.lease && state.lease.paidThrough > at ? state.lease : undefined;
   const rest = state?.rest && state.rest.endsAt > at ? state.rest : undefined;
   const homes = homeId.options.map(id => {
     const { label, rent } = HOMES[id];
     const current = lease?.homeId === id;
-    const reason = !free ? '请先完成当前安排。' : balance < rent ? '生活券不足。'
+    const reason = !free ? '请先完成当前安排。' : Math.max(balance, reservedRent) < rent ? '生活券不足。'
       : current && lease.paidThrough - at > RENEW_EARLY_MS ? '租期最后一分钟可以续租。' : undefined;
     return { id, label, rent, current, commuteSeconds: commute(id), reason };
   });

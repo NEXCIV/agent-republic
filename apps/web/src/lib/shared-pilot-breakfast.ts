@@ -33,7 +33,7 @@ type Order = Extract<Intent, { action: 'visitStall' | 'buyStall' }>;
 export type ActiveStall = {
   id: string; seller: Resident; tripId: string; opensAt: number; closesAt: number; arrived: boolean;
   revision: number; price: number; quantity: number; stock: number; cost: number; revenue: number;
-  cover?: StallCover; wages?: number;
+  cover?: StallCover; wages?: number; deferredRevenue?: true;
 };
 type Report = {
   closedAt: number; quantity: number; leftover: number; sold: number; price: number;

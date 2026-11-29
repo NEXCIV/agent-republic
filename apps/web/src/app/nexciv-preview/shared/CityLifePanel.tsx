@@ -6,7 +6,8 @@ import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type o
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, BREAKFAST_UNIT_COST } from '../../../lib/shared-pilot-breakfast';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
-import { RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
+import { HOMES, RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
+import { LIFE_GOALS, RUNS_WITH_BUDDY, type LifeGoal } from '../../../lib/shared-pilot-goals';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
@@ -103,7 +104,9 @@ function useReturnWindow(residentKey: string, at: number) {
   return { window, markRead };
 }
 
-export function RoutinePanel({ own, at, connected, residentKey, usesRules }: LifeProps & { residentKey: string; usesRules: boolean }) {
+export function RoutinePanel({ own, at, connected, residentKey, usesRules, names }: LifeProps & {
+  residentKey: string; usesRules: boolean; names: Record<string, string>;
+}) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const { energy, hunger, mood, enabled, restUntil, benchUntil, entries, next } = own.routine;
   const away = useReturnWindow('nexciv:routine:' + residentKey, at);
@@ -124,6 +127,18 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules }: Lif
       <button type="button" disabled={locked || !own.freeToTravel || energy >= 100}
         onClick={() => void submit({ action: 'restHere' }, '开始休息。')}>休息一会儿</button>
     </div>
+    <details>
+      <summary>生活目标 · {LIFE_GOALS[own.goal.current]}</summary>
+      <div className={styles.lifeCard}>
+        <div className={styles.stallFields}>
+          <label>生活目标<select aria-label="生活目标" value={own.goal.current} disabled={locked}
+            onChange={event => void submit({ action: 'setLifeGoal', goal: event.target.value as LifeGoal }, '生活目标已保存。')}>
+            {Object.entries(LIFE_GOALS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select></label>
+        </div>
+        <GoalProgress own={own} names={names} usesRules={usesRules} />
+      </div>
+    </details>
     {feedback}
     {(resting || bench) && <p className={styles.lifeMeta}>正在休息 · 结束后恢复精力</p>}
     {enabled && usesRules && next && <p className={styles.lifeMeta}><strong>接下来</strong>{' '}{next.label}
@@ -135,6 +150,29 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules }: Lif
     </div>}
     {recent.length > 0 && <details><summary>最近日程</summary><RoutineEntries entries={recent} /></details>}
   </section>;
+}
+
+function GoalProgress({ own, names, usesRules }: { own: OwnLifeView; names: Record<string, string>; usesRules: boolean }) {
+  const { current, rent, running, requiredRent } = own.goal;
+  if (current === 'rent') {
+    if (rent.paid) return <small>已用经营盈利支付 {rent.paid.amount} 张租金 · {HOMES[rent.paid.homeId].label}</small>;
+    return <>
+      <strong>已预留 {rent.reserved} / {requiredRent} 张租金</strong>
+      <small>开启目标后新开的早餐摊，收摊盈利会留出一部分付房租。切换目标会退回预留的生活券。</small>
+      {usesRules && (!own.routine.enabled || !own.stall.auto) && <small>开启自主日程和自主摆摊，让居民自己经营。</small>}
+    </>;
+  }
+  if (current === 'runningBuddy') {
+    if (running.buddy) return <small>固定跑友 · {names[running.buddy.peer] ?? running.buddy.peer}</small>;
+    return <>
+      <small>和同一位居民完成 {RUNS_WITH_BUDDY} 次约跑。</small>
+      {Object.entries(running.runs).map(([peer, count]) =>
+        <small key={peer}>{names[peer] ?? peer} · {count} / {RUNS_WITH_BUDDY} 次</small>)}
+      {usesRules && (!own.routine.enabled || !own.hobby.auto || own.hobby.preference !== 'run') &&
+        <small>开启自主日程，在兴趣与活动中选择城市跑步并开启自主安排。</small>}
+    </>;
+  }
+  return null;
 }
 
 export function HousingPanel({ own, at, connected }: LifeProps) {
@@ -163,6 +201,8 @@ export function HousingPanel({ own, at, connected }: LifeProps) {
           <small>房租 {home.rent} 张 / {RENT_PERIOD_MS / 60_000} 分钟{home.commuteSeconds === undefined
             ? ' · 入职后可比较通勤' : ' · 单程步行约 ' + home.commuteSeconds + ' 秒'}</small>
           {home.reason && <small>{home.reason}</small>}
+          {option && own.goal.current === 'rent' && own.goal.rent.reserved >= home.rent &&
+            <small>将用预留的经营盈利付租金</small>}
           {option && <div className={styles.cameraActions}>
             <button type="button" disabled={locked} onClick={() => void submit(option.command, '已确认租住' + home.label + '。')}>
               {option.label}
@@ -313,6 +353,7 @@ function BreakfastStall({ own, active, names, at, connected }: {
       {active.status === 'open' && <small>距收摊 {Math.ceil(Math.max(0, active.closesAt - at) / 1000)} 秒</small>}
       <StallCoverCard own={own} active={active} names={names} at={at} connected={connected} />
       {stall?.isSeller && <>
+        {stall.pendingRevenue !== undefined && <small>待收摊结算 · 营业款 {stall.pendingRevenue} 张</small>}
         <div className={styles.stallFields}>
           <label>调整售价<select aria-label="调整售价" value={changedPrice} onChange={event => setDraft({ id: active.id, price: Number(event.target.value) })}>
             {BREAKFAST_PRICES.map(value => <option key={value} value={value}>{value} 张</option>)}

@@ -1500,7 +1500,7 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const survey = this.readSurvey();
       const request = parsed.data;
-      if ((request.action === 'setRoutine' || request.action === 'setStallAuto' || request.action === 'setSocialStyle') && !profileResidents) {
+      if ((request.action === 'setRoutine' || request.action === 'setStallAuto' || request.action === 'setSocialStyle' || request.action === 'setLifeGoal') && !profileResidents) {
         throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主安排。');
       }
       if (this.findReceipt(actor, request.requestId) || social.requests[actor]?.[request.requestId] || survey.requests[actor]?.[request.requestId]) {
