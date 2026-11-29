@@ -7,7 +7,7 @@ import {
   type SharedPilotPlaceId, type SharedPilotResidentId,
 } from '@agent-republic/domain';
 import { CAFE_BENCH_FRONT, type CityPoint } from './cafe-geometry';
-import { positionOnWalk, type CityWalk } from './city-movement';
+import { CITY_PLACES, positionOnWalk, type CityDestination, type CityWalk } from './city-movement';
 import { CITY_MAP, dockArrivalPoint, planCityWalk, residentialArrivalPoint, sharedArrivalPoint } from './city-navigation';
 import { advanceSocial, emptySocialState, CAFE_MEETING_GROUPS, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
@@ -269,6 +269,7 @@ function toReceipt(row: MovementRow): SharedPilotReceipt {
 /** Operator-only local store; tokens are emitted at rotation, never stored raw. */
 export class SharedPilotStore {
   private readonly db: DatabaseSync;
+  private readonly leisureEstimates = new Map<SharedPilotResidentId, { position: CityPoint; routes: Map<string, number | undefined> }>();
   private readonly coffee: CafeOrders;
   private readonly fishing: FishingVisits;
   private transactionTime?: number;
@@ -444,6 +445,11 @@ export class SharedPilotStore {
       ...Object.entries(life?.hobbies?.profiles ?? {}).filter(([, profile]) => profile?.auto).map(([id]) => id),
       ...Object.entries(life?.routines ?? {}).filter(([, routine]) => routine?.enabled).map(([id]) => id),
     ]);
+  }
+
+  pendingNoteResidents(at: number) {
+    return new Set(Object.entries(this.readSocial().playerNotes ?? {}).filter(([, notes]) =>
+      notes?.some(note => playerNoteView(note, at).status === 'pending')).map(([id]) => id));
   }
 
   residentIds(): SharedPilotResidentId[] {
@@ -833,7 +839,7 @@ export class SharedPilotStore {
       }
       if (playerNoteView(note, at).status === 'expired') throw new SharedPilotError('CONFLICT', '这张纸条已过期。');
       let activityLabel: string | undefined;
-      if (resolution.decision !== 'skipped') {
+      if (resolution.decision === 'adopted' || resolution.decision === 'adapted') {
         const { activity } = resolution;
         if (this.findReceipt(actor, activity.requestId) || social.requests[actor]?.[activity.requestId] || social.life?.receipts[actor]?.[activity.requestId]
           || this.readSurvey().requests[actor]?.[activity.requestId]) {
@@ -841,7 +847,7 @@ export class SharedPilotStore {
         }
         // The activity and the private receipt share this transaction and its server clock.
         switch (activity.action) {
-          case 'moveTo': this.moveTo(token, activity); break;
+          case 'moveTo': this.moveTo(token, activity, resolution.reason); break;
           case 'invite': this.socialAction(token, activity); break;
           case 'orderCoffee': this.orderCoffee(token, activity); break;
           case 'inspectWorks': this.requestInspection(token, activity); break;
@@ -860,7 +866,7 @@ export class SharedPilotStore {
     });
   }
 
-  moveTo(token: unknown, input: unknown): SharedPilotReceipt {
+  moveTo(token: unknown, input: unknown, routineReason?: string): SharedPilotReceipt {
     return this.transaction((at) => {
       const actor = this.authenticate(token, at);
       const parsed = sharedPilotMoveRequestSchema.safeParse(input);
@@ -906,6 +912,11 @@ export class SharedPilotStore {
       }
       this.beginMove(actor, requestId, destination.place, at, target, checkpoint ? `共同调研 · ${checkpoint.label}` : anchor ? '咖啡街会面'
         : destination.place === 'pier' ? '北岸码头' : undefined);
+      if (routineReason) {
+        const life = social.life ??= emptyLife();
+        recordRoutine(residentRoutine(life, actor), at, '去' + CITY_PLACES[destination.place] + '走走', { reason: routineReason });
+        this.saveSocial(social);
+      }
       this.settle(at); // A zero-distance route completes immediately, once.
       return toReceipt(this.findReceipt(actor, requestId)!);
     });
@@ -1444,6 +1455,25 @@ export class SharedPilotStore {
     const walking = new Set(residents.filter(row => row.moving).map(row => row.residentId));
     const marketPoint = CITY_MAP.places.find(place => place.id === 'market')?.position;
     return {
+      leisurePosition: (who: SharedPilotResidentId) => {
+        if (!profiles.has(who)) return;
+        const move = this.lastMove(who);
+        return { place: move?.destination ?? 'plaza' as const, arrivedAt: move?.completed_at ?? undefined };
+      },
+      leisureTravelMs: (who: SharedPilotResidentId, target: CityDestination) => {
+        const position = positions.get(who)!;
+        let estimates = this.leisureEstimates.get(who);
+        if (!estimates || estimates.position.some((axis, index) => axis !== position[index])) {
+          estimates = { position, routes: new Map() };
+          this.leisureEstimates.set(who, estimates);
+        }
+        const key = 'place' in target ? target.place : target.x + '/' + target.z;
+        if (!estimates.routes.has(key)) {
+          const walk = planCityWalk(position, target);
+          estimates.routes.set(key, walk ? Math.ceil(walk.metres / SPEED * 1000) : undefined);
+        }
+        return estimates.routes.get(key);
+      },
       homeDistance: (who: SharedPilotResidentId, home: HomeId) => localDistance(positions.get(who)!, homeArrivalPoint(home, who)),
       commute: homeCommute,
       coverageDistance: (who: SharedPilotResidentId, site: StallSite) => localDistance(positions.get(who)!, STALL_POINTS[site].helper),

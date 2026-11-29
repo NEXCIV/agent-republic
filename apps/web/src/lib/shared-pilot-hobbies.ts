@@ -55,12 +55,12 @@ function progressOf(profile: HobbyProfile): Progress {
   profile.records.forEach(record => countRecord(progress, record));
   return progress;
 }
-export type OwnHobbyView = HobbyProfile & { socialStyle: HobbySocialStyle; progress: Progress; busy: boolean; options: { label: string; command: Start; reason?: string }[] };
+export type OwnHobbyView = HobbyProfile & { socialStyle: HobbySocialStyle; progress: Progress; busy: boolean; freeOptions: { label: string; command: Start; reason?: string }[]; options: { label: string; command: Start; reason?: string }[] };
 
 const REPLY_MS = 1200;
 const COOLDOWN_MS = 16_000;
 const RUN_SPEED = 2.8;
-const duration = (activity: HobbyActivity) => activity.hobby === 'run' ? Math.ceil((activity.runMetres ?? HOBBY_RUN_METRES) / RUN_SPEED * 1000) : 4500;
+export const hobbyDuration = (activity: HobbyActivity) => activity.hobby === 'run' ? Math.ceil((activity.runMetres ?? HOBBY_RUN_METRES) / RUN_SPEED * 1000) : 4500;
 export const placeOf = (activity: HobbyActivity) => activity.site ? HOBBY_PHOTO_SPOTS[activity.site].place : RUN_ROUTES[activity.route ?? 'plaza'].place;
 const emptyProfile = (): HobbyProfile => ({ auto: false, readyAt: 0, records: [], bond: { meetings: 0, familiarity: 0 } });
 export const emptyHobbies = (): HobbyState => ({ profiles: {}, events: [] });
@@ -99,7 +99,7 @@ export function startHobbyJourney(activity: HobbyActivity, move: Depart) {
     guidePoint: activity.npc && (activity.site ? HOBBY_PHOTO_SPOTS[activity.site].guidePoint
       : activity.route === 'shore' ? activity.runPoints![3]! : HOBBY_GUIDE_RUN_START),
   });
-  return { ...activity, stage: 'travelling' as const, point, arrivesAt, endsAt: arrivesAt + duration(activity), npcApproach };
+  return { ...activity, stage: 'travelling' as const, point, arrivesAt, endsAt: arrivesAt + hobbyDuration(activity), npcApproach };
 }
 
 export function hobbyStartIssue(state: HobbyState | undefined, resident: Resident, free: boolean, at: number) {
@@ -124,7 +124,7 @@ export function makeHobbyActivity(residentId: Resident, action: Start, at: numbe
 
 export function beginTogether(state: HobbyState, activity: HobbyActivity, peer: Resident, at: number) {
   const profile = state.profiles[activity.residentId] ??= emptyProfile();
-  profile.activity = { ...activity, peer, stage: 'active', arrivesAt: at, endsAt: at + duration(activity) };
+  profile.activity = { ...activity, peer, stage: 'active', arrivesAt: at, endsAt: at + hobbyDuration(activity) };
   return profile.activity.endsAt!;
 }
 
@@ -147,7 +147,7 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
       const completedAt = activity.endsAt;
       const { id, hobby, label, npc, site, runMetres } = activity;
       const record = { id, hobby, label, completedAt, npc, site, peer: activity.peer, route: activity.route,
-        metres: runMetres, durationMs: duration(activity) };
+        metres: runMetres, durationMs: hobbyDuration(activity) };
       profile.progress ??= progressOf(profile);
       countRecord(profile.progress, record);
       onComplete?.(resident, record);
@@ -210,7 +210,9 @@ export function ownHobby(state: HobbyState | undefined, resident: Resident, at: 
     label: (withNpc ? '约阿榆 · ' : '独自 · ') + RUN_ROUTES[route].label,
     command: { action: 'startHobby' as const, hobby: 'run' as const, withNpc, route }, reason,
   })));
-  return { ...profile, socialStyle: profile.socialStyle ?? 'flexible', progress: progressOf(profile), busy: !free || Boolean(profile.activity), options: profile.preference === 'photo' ? photos : profile.preference === 'run' ? runs : [] };
+  return { ...profile, socialStyle: profile.socialStyle ?? 'flexible', progress: progressOf(profile), busy: !free || Boolean(profile.activity),
+    freeOptions: reason || (profile.preference && !profile.auto) ? [] : [...photos, ...runs].filter(option => !option.command.withNpc),
+    options: profile.preference === 'photo' ? photos : profile.preference === 'run' ? runs : [] };
 }
 
 export function chooseAutonomousHobby(view: OwnHobbyView, at: number, allowGuide = true) {

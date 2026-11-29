@@ -1409,6 +1409,86 @@ sqliteTest('lets two stores trade concurrently and changes the shopper and next 
   } finally { t.close(); }
 });
 
+sqliteTest('uses free time between shifts with no chosen hobby or life goal', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('小路', 'citizen');
+    t.advanceTo((await t.get()).serverTime + 900_000);
+    const send = async (action: object) => {
+      const result = await t.change({ requestId: randomUUID(), ...action }, a.cookie);
+      expect(result.status, await result.text()).toBe(200);
+    };
+    await send({ action: 'applyJob', jobId: 'works' });
+    await send({ action: 'startShift' });
+    const shift = (await t.get()).life.careers['01'].shift;
+    t.advanceTo(shift.endsAt);
+    await send({ action: 'goToMarket', item: 'bread' });
+    const own = async () => (await t.get(a.cookie)).ownLife;
+    const visit = (await own()).market.visit;
+    const idleAt = visit.arrivesAt;
+    t.advanceTo(idleAt);
+    await send({ action: 'marketSupply', choice: 'take', visitId: visit.id, revision: visit.revision });
+    await send({ action: 'setRoutine', enabled: true });
+    expect((await own()).routine.hunger).toBeGreaterThanOrEqual(55);
+    expect((await own()).hobby.preference).toBeUndefined();
+    expect((await own()).goal.current).toBe('none');
+    t.advanceTo(idleAt + 12_001);
+    const { next } = (await own()).routine;
+    expect(next.command.action).toMatch(/^(moveTo|startHobby)$/);
+    expect(next.command.hobby).not.toBe('run');
+    expect(next.reason).toMatch(/空档/);
+    t.tick();
+    const moving = (await t.get()).residents.find(r => r.residentId === '01').movement;
+    expect(moving.startedAt).toBeGreaterThan(shift.endsAt);
+    expect(moving.arrivesAt).toBeLessThan(shift.endsAt + 180_000);
+    const events = (await t.get()).events.length;
+    t.tick();
+    expect((await t.get()).events.length).toBe(events);
+    t.restart();
+    expect((await own()).routine.entries.some(entry => entry.reason?.includes('空档'))).toBe(true);
+  } finally { t.close(); }
+});
+
+sqliteTest('answers a status question during work and gives an actionable private reply to a free-time suggestion', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('禾光', 'builder');
+    const b = await t.claim('小舟', 'citizen');
+    const send = async (action: object) => {
+      const body = 'noteId' in action ? action : { requestId: randomUUID(), ...action };
+      const response = await t.change(body, a.cookie);
+      const data = await response.json();
+      expect(response.status, JSON.stringify(data)).toBe(200);
+      return data;
+    };
+    const notes = async () => (await t.get(a.cookie)).ownNotes;
+    await send({ action: 'applyJob', jobId: 'works' });
+    await send({ action: 'startShift' });
+    const shift = (await t.get()).life.careers['01'].shift;
+    t.advanceTo(shift.arrivesAt + 100);
+    const question = await send({ action: 'submitPlayerNote', noteId: randomUUID(), text: '你在干嘛？' });
+    t.tick();
+    expect((await notes()).at(-1)).toMatchObject({ id: question.id, status: 'answered', reason: expect.stringContaining('值班') });
+    expect((await t.get()).life.careers['01'].shift.stage).toBe('working');
+    expect((await t.get(b.cookie)).ownNotes).toEqual([]);
+    const before = (await t.get()).events.length;
+    await send({ action: 'setRoutine', enabled: true });
+    const during = await send({ action: 'submitPlayerNote', noteId: randomUUID(), text: '去逛逛' });
+    t.tick();
+    expect((await notes()).at(-1)).toMatchObject({ id: during.id, status: 'skipped', reason: expect.stringContaining('值班') });
+    expect((await t.get()).events.length).toBe(before);
+
+    t.advanceTo(shift.endsAt + 20_000);
+    const after = await send({ action: 'submitPlayerNote', noteId: randomUUID(), text: '去逛逛' });
+    t.tick();
+    expect((await notes()).at(-1)).toMatchObject({ id: after.id, status: 'adopted', activityLabel: expect.any(String) });
+    expect((await t.get()).events.some(event => event.residentId === '01' && event.kind === 'MOVE_STARTED'
+      && event.happenedAt >= shift.endsAt)).toBe(true);
+    t.restart();
+    expect((await notes()).at(-1).status).toBe('adopted');
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

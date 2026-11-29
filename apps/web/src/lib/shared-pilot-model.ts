@@ -15,7 +15,7 @@ import { LAKE_ZONES, LAKE_FISH } from './north-lake';
 import type { LakeDecision } from './north-lake-trip';
 import { explorationTextSchema, type ExplorationAction, type ExplorationActivity, type ExplorationPlace } from './shared-pilot-exploration';
 import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles';
-import { noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
+import { isStatusQuestion, noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
 import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_LABELS } from './shared-pilot-breakfast';
@@ -94,6 +94,7 @@ export function parseModelDecision(raw: unknown, choices: Choice[]): ModelDecisi
     }
     if (choice.note) {
       if (!('decision' in value) || !('reason' in value) || Object.keys(value).length !== 3) return;
+      if (choice.id === 'note:answer' && value.decision !== 'answered') return;
       const { id, activity } = choice.note;
       const parsed = resolvePlayerNoteSchema.safeParse({
         action: 'resolvePlayerNote', noteId: id, decision: value.decision, reason: value.reason, ...(activity && { activity }),
@@ -371,6 +372,10 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
 }
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
+  const playerNote = observation.playerNotes.find(note => note.status === 'pending');
+  if (playerNote && isStatusQuestion(playerNote.text)) {
+    return [{ id: 'note:answer', label: '私下告诉玩家你现在的位置和活动', note: { id: playerNote.id } }];
+  }
   const stall = observation.lifeSelf.stall;
   if (stall?.active?.cover?.helper === observation.viewerResidentId) {
     return [{ id: 'wait', label: stall.active.cover.stage === 'travelling' ? '继续走到早餐摊代班' : '完成代班后领取工钱' }];
@@ -427,6 +432,11 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
   const housing = observation.lifeSelf.housing;
   if (housing?.rest) return [{ id: 'wait', label: '继续回家休息' }];
   const choices = [...availableModelChoices(observation, canAskCafe), ...deliveryChoices];
+  for (const { label, command } of observation.lifeSelf.freeTime) {
+    if (command.action !== 'startHobby' || observation.lifeSelf.hobby.auto && observation.lifeSelf.hobby.preference === command.hobby) continue;
+    const id = command.site ?? command.route ?? 'plaza';
+    choices.push({ id: 'idle:' + command.hobby + ':' + id, label, command: { ...command, requestId: randomUUID() } });
+  }
   for (const { label, command } of housing?.options ?? []) {
     const id = command.action === 'rentHome' ? 'home:rent:' + command.homeId : 'home:rest';
     choices.push({ id, label, command: { ...command, requestId: randomUUID() } });
@@ -501,7 +511,7 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
       })));
     return [...replies, ...choices];
   }
-  const pending = observation.playerNotes.find(note => note.status === 'pending');
+  const pending = playerNote;
   if (!pending || observation.pendingWorksGoal || meetingActive(observation.social.meeting) || surveyActive(observation.survey.task)) {
     return choices;
   }
@@ -583,8 +593,9 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'Optionally include "surveyIntent" from that choice’s allowed list only when your dialogue explicitly proposes or responds to joint investigation at the Public Construction Center. Respond independently, including declining if you prefer.',
       'For an exploration choice, return exactly {"choice":"the-id","text":"one natural first-person Chinese line, at most 38 characters"}. On intro, react with curiosity using your current place and the given site observations, then say where you want to go. On arrival, ask the contact a real question if choosing ask, or react to the observed activity if choosing look. Only refer to the given facts. Do not claim to have arrived before travel or invent NPC replies.',
       'When exploration.phase is followUp, use the most recent local exchange and the current site state to decide whether to do an available activity here or leave for a different place. Return only {"choice":"the-id"}.',
-      'When playerNote is present it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
-      'Nearby describes people and facilities around your actual position. Consider your last completed bench rest when deciding whether to rest, explore or meet someone.',
+      'For the note:answer choice, return exactly {"choice":"note:answer","decision":"answered","reason":"brief factual Chinese reply based on your current location and activity"}. Keep the reply private and do not claim future or completed activities that are not in your observation.',
+      'When playerNote is present for another note choice it is private advice from your player. Consider your role, current location and the observed world. Return exactly {"choice":"the-id","decision":"adopted or adapted","reason":"brief Chinese reason for your player"} for an activity, or choose note:skip and decision skipped. Never publish or repeat the private note in public dialogue. Decide independently.',
+      'Nearby describes people and facilities around your actual position. In free time, choose something you actually want to try from the offered options, such as a new view, a run, a walk or a conversation. Consider recent experiences, energy and the time available before other plans.',
       'Consider a job that suits your character and take an available shift when appropriate. When on duty, prepare available customer orders first, restock based on remaining stock and demand, and check the actual water or show conditions before publishing an update. Social actions should fit the observed relationship. Consider past tension and actual circumstances before accepting, refusing, or apologizing.',
       'When considering a job change, compare actual one-way commute estimates, interests, and abilities earned from earlier shifts. Stay in the current job when there is no good reason to change. A trained market clerk may be able to restock two different shelves when both need stock.',
       'Housing has a paid lease period. Compare the rent, your budget and estimated work commute. At home, rest after travelling there. Keep at least enough tickets for basic needs when possible.',

@@ -12,6 +12,7 @@ import type { FishingTalk, GoFishing } from './shared-pilot-fishing';
 import type { LakeDecision } from './north-lake-trip';
 import type { ExplorationAction } from './shared-pilot-exploration';
 import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
+import { ruleNoteReply } from './shared-pilot-rule-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
@@ -410,23 +411,6 @@ export class SharedPilotRuntime {
     this.store.decideFishing(connection.token, choice);
   }
 
-  private restSuggestion(connection: RuleConnection, observation: Observation) {
-    const { lifeSelf, playerNotes } = observation;
-    if (!lifeSelf.freeToTravel) return false;
-    const note = playerNotes.find(note => note.status === 'pending' && /^先休息[。！!？?]?$/.test(note.text.trim()));
-    if (!note) return false;
-    const canRest = lifeSelf.routine.energy < 90;
-    const noteId = note.id;
-    if (canRest) {
-      this.store.resolvePlayerNote(connection.token, { action: 'resolvePlayerNote', noteId, decision: 'adopted',
-        reason: '还有恢复精力的空间，我先歇一下。', activity: { action: 'restHere', requestId: randomUUID() } });
-    } else {
-      this.store.resolvePlayerNote(connection.token, { action: 'resolvePlayerNote', noteId, decision: 'skipped',
-        reason: '现在精力足够，我想继续今天的安排。' });
-    }
-    return true;
-  }
-
   tick() {
     if (this.failure) return;
     const firstObservation = this.observeConnection(this.connections[0]!);
@@ -441,19 +425,37 @@ export class SharedPilotRuntime {
       }
     }
     const autonomous = this.store.autonomousResidents();
+    const pendingNotes = this.store.pendingNoteResidents(firstObservation.serverTime);
     let hobbyStarted = false;
     for (const connection of this.connections) {
-      const { residentId, token } = connection;
-      if (!autonomous.has(residentId) || this.modelRuns.has(residentId)
-        || this.modelProfile(residentId).mcpConnected) continue;
+      const { residentId } = connection;
+      if ((!autonomous.has(residentId) && !pendingNotes.has(residentId)) || this.externalResidents.includes(residentId)
+        || this.modelRuns.has(residentId) || this.modelProfile(residentId).mcpConnected) continue;
       const observation = this.observeConnection(connection);
+      const { token } = connection;
       const routine = observation.lifeSelf.routine;
       const agenda = routine.enabled ? routine.next : observation.lifeSelf.leisure;
       const command = agenda?.command;
       try {
-        if (routine.enabled && this.restSuggestion(connection, observation)) continue;
-        if (!command) continue;
-        this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, agenda?.reason);
+        const reply = ruleNoteReply(observation);
+        if (reply) {
+          if (reply.decision === 'adopted' || reply.decision === 'adapted') {
+            try {
+              this.store.resolvePlayerNote(token, reply);
+              hobbyStarted = true;
+              continue;
+            } catch (error) {
+              if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE', 'LIMIT_REACHED'].includes(error.code)) throw error;
+              this.store.resolvePlayerNote(token, { action: 'resolvePlayerNote', noteId: reply.noteId, decision: 'skipped',
+                reason: '刚才想做的活动暂时安排不了，我先照当前情况行动。' });
+            }
+          } else {
+            this.store.resolvePlayerNote(token, reply);
+          }
+        }
+        if (!autonomous.has(residentId) || !command) continue;
+        if (command.action === 'moveTo') this.store.moveTo(token, { ...command, requestId: randomUUID() }, agenda?.reason);
+        else this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, agenda?.reason);
         hobbyStarted = true;
       } catch (error) {
         if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE', 'LIMIT_REACHED'].includes(error.code)) throw error;

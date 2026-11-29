@@ -1,7 +1,8 @@
-import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
+import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotPlaceId, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
-import { CITY_PLACES } from './city-movement';
+import { CITY_PLACES, type CityDestination } from './city-movement';
+import { freeTimeChoices, IDLE_PAUSE_MS } from './shared-pilot-free-time';
 import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, selectSocialStyle, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';
 import { foodReserve, foodStock, MARKET_ITEMS, migrateFoodStock, receiveFoodDelivery, recordWork, takeFood, workplaceView, workTaskId, workTaskSchema, workTasks, type MarketFood, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
@@ -109,7 +110,10 @@ export type LifeState = {
   neighborhood?: Neighborhood;
 };
 type PairContext = { canTalk: boolean; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
-export type LifeContext = { commute?: (home: HomeId, job: JobId, who: Resident) => number | undefined;
+export type LifeContext = {
+  leisurePosition?: (who: Resident) => { place: SharedPilotPlaceId; arrivedAt?: number } | undefined;
+  leisureTravelMs?: (who: Resident, target: CityDestination) => number | undefined;
+  commute?: (home: HomeId, job: JobId, who: Resident) => number | undefined;
   coverageDistance?: (who: Resident, site: StallSite) => number;
   stallDistance?: (who: Resident, site: StallSite) => number;
   stallWalkSeconds?: (who: Resident, site: StallSite) => number | undefined;
@@ -774,7 +778,10 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     }
     case 'setRoutine': {
       const routine = residentRoutine(life, actor);
-      if (action.enabled && !routine.enabled && routine.nextWorkAt === 0) routine.nextWorkAt = at + FIRST_SHIFT_DELAY_MS;
+      if (action.enabled && !routine.enabled) {
+        routine.enabledAt = at;
+        if (routine.nextWorkAt === 0) routine.nextWorkAt = at + FIRST_SHIFT_DELAY_MS;
+      }
       routine.enabled = action.enabled;
       break;
     }
@@ -1030,7 +1037,8 @@ function ownStall(life: LifeState, actor: Resident, at: number, context: LifeCon
     coverage: ownStallCover(life, actor, at, context, site), coverResult: life.breakfast?.coverResults?.[actor] };
 }
 
-type NextActivity = { label: string; reason?: string; command?: LifeIntent };
+type FreeTimeChoice = ReturnType<typeof freeTimeChoices>[number];
+type NextActivity = { label: string; reason?: string; command?: LifeIntent | FreeTimeChoice['command'] };
 
 function considerJobChange(career: Career, at: number, options: ReturnType<typeof lifeOptions>, preferred: JobId): NextActivity | undefined {
   const current = career.jobId!;
@@ -1233,7 +1241,7 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
       }
     }
   }
-  return { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
+
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
@@ -1257,12 +1265,28 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const openingOrder = stall.report?.sold === 0 ? [otherSite, previous] as const : [previous, otherSite] as const;
   const storeOpening = storefronts[openingOrder[0]].autonomousOpening ?? storefronts[openingOrder[1]].autonomousOpening;
   const homeDistance = housing.lease ? context.homeDistance?.(actor, housing.lease.homeId) ?? Infinity : Infinity;
-  return { ...dialogueView(life.dialogues, actor, nearbyResidents, at), ...options,
+  const dialogue = dialogueView(life.dialogues, actor, nearbyResidents, at);
+  const leisureSpot = context.leisurePosition?.(actor);
+  const workDue = Math.max(routine.nextWorkAt, life.careers[actor]!.readyAt);
+  const scheduled = nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity,
+    delivery, housing, homeDistance, stall, shopping, storeOpening, nearbyResidents);
+  const freeTime = routine.enabled && !scheduled && free && leisureSpot && !hobby.busy && at >= hobby.readyAt
+    && !hobbyMeetups.pending && !dialogue.plans.some(plan => plan.status === 'agreed') && routine.energy > REST_THRESHOLD
+    ? freeTimeChoices(actor, hobby, routine.energy, hungerAt(routine.hungerClock, at) >= HUNGER_THRESHOLD,
+      leisureSpot.place, workDue > 0 ? workDue - at : Infinity,
+      target => context.leisureTravelMs?.(actor, target)) : [];
+  const quietSince = Math.max(routine.enabledAt ?? 0, leisureSpot?.arrivedAt ?? 0, ...routine.entries.map(entry => entry.at));
+  const idleActivity = at >= quietSince + IDLE_PAUSE_MS ? freeTime[0] : undefined;
+  const workIn = Math.max(0, Math.ceil((workDue - at) / 1000));
+  const next = scheduled ?? (routine.enabled ? idleActivity ?? {
+    label: '歇一会儿', reason: workIn ? '距下次可出勤约 ' + workIn + ' 秒，稍后再看看附近' : '稍后再看看附近',
+  } : undefined);
+  return { ...dialogue, ...options, freeTime,
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
     neighbors: neighborsOf(life.neighborhood, actor, context.peers),
     goal: goalView(life.goals, actor, housing.lease?.homeId), hobby, hobbyMeetups, leisure: autonomousInterest(hobby, hobbyMeetups, at, true), market, delivery, housing, stall, storefronts, storeOpening, budget: { balance: balanceOf(life, actor) },
-    routine: { ...routineView(routineOf(life.routines, actor), at), next: nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity, delivery, housing, homeDistance, stall, shopping, storeOpening, nearbyResidents) },
+    routine: { ...routineView(routine, at), next },
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };

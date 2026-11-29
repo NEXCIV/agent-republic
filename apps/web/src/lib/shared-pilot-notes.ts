@@ -26,7 +26,7 @@ export const noteActivitySchema = z.union([
 ]);
 const resolution = { action: z.literal('resolvePlayerNote'), noteId, reason: noteText };
 export const resolvePlayerNoteSchema = z.union([
-  z.object({ ...resolution, decision: z.literal('skipped') }).strict(),
+  z.object({ ...resolution, decision: z.enum(['answered', 'skipped']) }).strict(),
   z.object({ ...resolution, decision: z.enum(['adopted', 'adapted']), activity: noteActivitySchema }).strict(),
 ]);
 
@@ -47,6 +47,14 @@ export function playerNoteView(note: PlayerNoteRecord, at: number) {
   } as const;
 }
 export type PlayerNoteView = ReturnType<typeof playerNoteView>;
+
+export function noteWords(text: string) {
+  return text.trim().replace(/[\s。！？!?，,]/g, '');
+}
+
+export function isStatusQuestion(text: string) {
+  return /^(?:你)?(?:现在|刚才)?(?:正在|在)?(?:干嘛|做什么|干什么|忙什么|干啥|在哪(?:里|儿)?|去哪了)(?:呢|呀|啊)?$/.test(noteWords(text));
+}
 
 export function noteActivityLabel(activity: NoteActivity) {
   switch (activity.action) {

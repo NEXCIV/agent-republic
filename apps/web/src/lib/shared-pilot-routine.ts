@@ -17,6 +17,7 @@ export const ENERGY_CHANGE = { shift: -32, run: -22, photo: -6, rest: 48 } as co
 type Entry = { id: number; at: number; text: string; reason?: string; energyChange: number; ticketChange?: number; hungerChange?: number };
 type Routine = {
   enabled: boolean;
+  enabledAt?: number;
   energy: number;
   nextWorkAt: number;
   hungerClock?: HungerClock;

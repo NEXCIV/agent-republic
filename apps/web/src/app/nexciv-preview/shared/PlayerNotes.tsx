@@ -5,7 +5,7 @@ import { NOTE_MAX_LENGTH, type PlayerNoteView } from '../../../lib/shared-pilot-
 import styles from './shared.module.css';
 
 const labels: Record<PlayerNoteView['status'], string> = {
-  pending: '等待 Agent 处理', adopted: '已采纳', adapted: '已调整', skipped: '已略过', expired: '已过期',
+  pending: '等待 Agent 处理', answered: '已回复', adopted: '已采纳', adapted: '已调整', skipped: '已略过', expired: '已过期',
 };
 
 export function PlayerNotes({ notes, connected, routineRules = false }: { notes: PlayerNoteView[]; connected: boolean; routineRules?: boolean }) {
@@ -51,7 +51,7 @@ export function PlayerNotes({ notes, connected, routineRules = false }: { notes:
       <form className={styles.cafeQuestion} onSubmit={send}>
         <label htmlFor={input}>仅你和你的 Agent 可见</label>
         <div><input id={input} value={text} onChange={event => setText(event.target.value)} maxLength={NOTE_MAX_LENGTH}
-          placeholder={routineRules ? '比如「先休息」' : '比如「今天认识个新朋友」'} />
+          placeholder={routineRules ? '你在干嘛？或「去逛逛」' : '比如「你在干嘛？」'} />
         <button type="submit" disabled={!connected || sending || pending || !text.trim()}>{sending ? '发送中' : '送出'}</button></div>
       </form>
       {last && <div className={styles.cafeReply} aria-live="polite">
