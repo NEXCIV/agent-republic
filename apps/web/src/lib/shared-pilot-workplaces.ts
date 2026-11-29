@@ -5,8 +5,8 @@ import type { FishingVisits } from './shared-pilot-fishing';
 import type { sharedTheatreView } from './shared-pilot-civic';
 
 export const MARKET_ITEMS = {
-  bread: { label: '面包', capacity: 6, initial: 2, demandMs: 70_000, recovery: 26 },
-  fruit: { label: '时令水果', capacity: 5, initial: 0, demandMs: 110_000, recovery: 34 },
+  bread: { label: '面包', capacity: 6, initial: 2, demandMs: 70_000, recovery: 26, price: 4 },
+  fruit: { label: '时令水果', capacity: 5, initial: 0, demandMs: 110_000, recovery: 34, price: 7 },
   postcards: { label: '城市明信片', capacity: 6, initial: 3, demandMs: 150_000 },
 } as const;
 const marketItem = z.enum(['bread', 'fruit', 'postcards']);
@@ -67,7 +67,7 @@ const marketStock = (state: WorkplaceState | undefined, at: number, demand: Food
   const { capacity, label } = MARKET_ITEMS[id];
   const stock = id === 'postcards' ? legacyStock(state, id, at) : foodStock(state, id);
   const waiting = id === 'postcards' ? 0 : demand[id] ?? 0;
-  return { id, label, stock, capacity, waiting };
+  return { id, label, stock, capacity, waiting, price: id === 'postcards' ? undefined : MARKET_ITEMS[id].price };
 });
 const bulletinKey = (theatre: Theatre) => `${theatre.phase}:${theatre.booking?.opensAt ?? 0}`;
 const score = (cue: string) => cue === '多道鱼影交错' ? 3 : cue === '出现较宽的水纹' ? 2 : cue === '有小鱼掠过' ? 1 : 0;

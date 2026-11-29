@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
-import { CITY_JOBS, CITY_SOCIAL, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
+import { CITY_JOBS, CITY_SOCIAL, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { MARKET_ITEMS } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
@@ -109,6 +109,7 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules }: Lif
 
   return <section className={styles.routinePanel} aria-label="居民日程">
     <div className={styles.routineStatus}><label>精力 <meter min={0} max={100} low={35} value={energy} /></label><strong>{energy} / 100</strong></div>
+    <p className={styles.lifeMeta}>生活券 <strong>{own.budget.balance} 张</strong></p>
     <div className={styles.cameraActions}>
       <button type="button" aria-pressed={enabled} disabled={locked} onClick={() => void submit({ action: 'setRoutine', enabled: !enabled },
         enabled ? '自主日程已关闭。' : '自主日程已开启。')}>自主日程</button>
@@ -133,6 +134,7 @@ function RoutineEntries({ entries }: { entries: OwnLifeView['routine']['entries'
     {entries.slice(0, 8).map(entry => <li key={entry.id}>
       <time dateTime={new Date(entry.at).toISOString()}>{displayTime.format(entry.at)}</time>
       <div>{entry.text}{entry.energyChange !== 0 && <span> · 精力 {entry.energyChange > 0 ? '+' : ''}{entry.energyChange}</span>}
+        {Boolean(entry.ticketChange) && <span> · 生活券 {(entry.ticketChange ?? 0) > 0 ? '+' : ''}{entry.ticketChange}</span>}
         {entry.reason && <small className={styles.routineReason}>{entry.reason}</small>}</div>
     </li>)}
   </ol>;
@@ -154,6 +156,7 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
     {showCurrent && career.jobId && <div className={styles.lifeCard}>
       <strong>{CITY_JOBS[career.jobId].title}</strong>
       <small>{career.rank} · 已完成 {career.experience} 班 · {career.completedTasks} 项工作</small>
+      <small>每班 {SHIFT_WAGE} 张生活券 · 完成当班工作另加 {WORK_BONUS} 张</small>
       {(working || travelling) && <p data-shift={shift.stage} role="status">{working ? '正在值班' : '正在去上班'}</p>}
       {working && <>
         <progress aria-label="当班进度" max={shift.endsAt - shift.arrivesAt} value={Math.max(0, at - shift.arrivesAt)} />
@@ -193,28 +196,31 @@ export function MarketPanel({ own, at, connected, state }: {
 
   return <section className={styles.lifeCard} aria-label="市集补给">
     <strong>市集补给</strong>
+    {own && <p>余额 <strong>{own.budget.balance} 张生活券</strong></p>}
     <ul className={styles.marketShelves} aria-label="货架库存">
       {state.market.map(item => <li key={item.id}>
-        <span>{item.label}</span><small>{item.stock === 0 ? '缺货' : item.stock + ' / ' + item.capacity}
+        <span>{item.label}{item.price !== undefined && <small> · {item.price} 张生活券</small>}</span>
+        <small>{item.stock === 0 ? '缺货' : item.stock + ' / ' + item.capacity}
           {item.waiting > 0 && ' · ' + item.waiting + ' 人等候'}</small>
       </li>)}
     </ul>
     {feedback}
     {travelling && <p role="status">正在前往街角市集</p>}
     {atMarket && visit && <>
-      <p role="status">想领{MARKET_ITEMS[visit.item].label} · 还可等 {Math.ceil(Math.max(0, visit.deadline - at) / 1000)} 秒</p>
+      <p role="status">{visit.price ? '想买' : '想领'}{MARKET_ITEMS[visit.item].label} · 还可等 {Math.ceil(Math.max(0, visit.deadline - at) / 1000)} 秒</p>
       {visit.waitUntil && visit.waitUntil > at && <small>正在等补货</small>}
       <div className={styles.lifeButtons}>{market.choices.map(option => <button type="button" key={option.command.choice}
         disabled={locked} title={option.reason} onClick={() => void submit(option.command, '已更新市集安排。')}>{option.label}</button>)}</div>
     </>}
     {market?.stage === 'idle' && <>
-      {visit?.result === 'supplied' && <small role="status">已领取{MARKET_ITEMS[visit.item].label} · 精力恢复 {visit.recovered}</small>}
+      {visit?.result === 'supplied' && <small role="status">{visit.paid ? '已购买' : '已领取'}{MARKET_ITEMS[visit.item].label}{visit.paid ? ' · 支出 ' + visit.paid + ' 张' : ''} · 精力恢复 {visit.recovered}</small>}
       {(visit?.result === 'left' || visit?.result === 'expired') && <small>这次已离开市集</small>}
       {market.canVisit ? <div className={styles.lifeButtons}>
-        {(['bread','fruit'] as const).map(item => <button type="button" key={item} disabled={locked}
-          onClick={() => void submit({ action: 'goToMarket', item }, '已安排市集行程。')}>前往领{MARKET_ITEMS[item].label}</button>)}
-      </div> : <small>{(own?.routine.energy ?? 100) >= 100 ? '精力已满' : market.readyAt > at
-        ? '下次可领取还有 ' + Math.ceil((market.readyAt - at) / 1000) + ' 秒' : '完成手头的安排后可前往'}</small>}
+        {(['bread','fruit'] as const).map(item => <button type="button" key={item} disabled={locked || !market.affordableFoods.includes(item)}
+          title={!market.affordableFoods.includes(item) ? '生活券不足' : undefined}
+          onClick={() => void submit({ action: 'goToMarket', item }, '已安排市集行程。')}>前往买{MARKET_ITEMS[item].label}</button>)}
+      </div> : <small>{(own?.routine.energy ?? 100) >= 100 ? '精力已满' : !market.affordableFoods.length ? '生活券不足。可以在居民面板免费休息。' : market.readyAt > at
+        ? '下次可购买还有 ' + Math.ceil((market.readyAt - at) / 1000) + ' 秒' : '完成手头的安排后可前往'}</small>}
     </>}
   </section>;
 }

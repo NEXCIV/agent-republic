@@ -15,6 +15,7 @@ const DECISION_WAIT_MS = 18_000;
 const VISIT_BREAK_MS = 90_000;
 export type MarketVisit = {
   id: string; tripId: string; item: MarketFood; arrivesAt: number; deadline: number; revision: number;
+  price?: number; paid?: number;
   waitUntil?: number; switched?: boolean; result?: 'supplied' | 'left' | 'expired';
   endedAt?: number; recovered?: number;
 };
@@ -36,27 +37,31 @@ export function marketDemand(visits: MarketVisits | undefined, workplace: Workpl
 export const alternateFood = (item: MarketFood) => item === 'bread' ? 'fruit' : 'bread';
 
 export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceState | undefined, at: number,
-  energy: number, free: boolean, staffArrival?: number) {
+  energy: number, balance: number, free: boolean, staffArrival?: number) {
   const open = marketOccupied(visit, at);
   const readyAt = visit?.endedAt === undefined ? 0 : visit.endedAt + VISIT_BREAK_MS;
-  const canVisit = free && !open && energy < 100 && readyAt <= at;
+  const affordableFoods = foodSchema.options.filter(item => MARKET_ITEMS[item].price <= balance);
+  const canVisit = free && !open && energy < 100 && readyAt <= at && affordableFoods.length > 0;
   const choices: { label: string; command: Decision; reason?: string }[] = [];
   const stage = !open || !visit ? 'idle' : at < visit.arrivesAt ? 'travelling' : 'atMarket';
   const remaining = visit ? foodStock(workplace, visit.item) : 0;
   const alternate = visit ? alternateFood(visit.item) : 'bread';
-  const canSwitch = visit && foodStock(workplace, alternate) > 0 && !visit.switched;
+  const price = visit?.price ?? 0;
+  const canBuy = remaining > 0 && price <= balance;
+  const canSwitch = visit && foodStock(workplace, alternate) > 0 && affordableFoods.includes(alternate) && !visit.switched;
   const mightRestock = staffArrival !== undefined && visit !== undefined && staffArrival < visit.deadline;
   if (visit && stage === 'atMarket') {
     const offer = (choice: Decision['choice'], label: string, reason?: string) =>
       choices.push({ label, command: { action: 'marketSupply', choice, visitId: visit.id, revision: visit.revision }, reason });
-    if (remaining > 0) offer('take', '领取' + MARKET_ITEMS[visit.item].label, '货架上有补给');
+    if (canBuy) offer('take', price ? '购买' + MARKET_ITEMS[visit.item].label + ' · ' + price + ' 张' : '领取' + MARKET_ITEMS[visit.item].label,
+      '有货且有足够的生活券');
     if (remaining === 0 && !visit.waitUntil) offer('wait', '等一会儿', mightRestock ? '有店员可以补货' : '当前还没有可以补货的店员');
-    if (remaining === 0 && canSwitch) offer('switch', '改领' + MARKET_ITEMS[alternate].label, '另一种补给有货');
-    offer('leave', '离开市集', '缺货时可以改去休息');
+    if (!canBuy && canSwitch) offer('switch', '改买' + MARKET_ITEMS[alternate].label, '另一种补给有货，余额足够');
+    offer('leave', '离开市集', '可以改去免费休息');
   }
-  const decision = remaining > 0 ? 'take' : mightRestock && !visit?.waitUntil ? 'wait'
+  const decision = canBuy ? 'take' : mightRestock && !visit?.waitUntil ? 'wait'
     : mightRestock && (visit?.waitUntil ?? 0) > at ? undefined : canSwitch ? 'switch' : 'leave';
-  return { visit, stage, choices, canVisit, readyAt,
+  return { visit, stage, choices, canVisit, readyAt, affordableFoods,
     recommended: choices.find(option => option.command.choice === decision) };
 }
 

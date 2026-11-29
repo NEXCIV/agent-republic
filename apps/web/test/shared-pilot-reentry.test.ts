@@ -246,6 +246,8 @@ sqliteTest('only a resident at the market can take a serving, and retrying spend
     const send = (cookie: string, action: object) => t.change({ requestId: randomUUID(), ...action }, cookie);
     const view = () => t.get(shopper.cookie);
     const stock = async () => (await view()).life.workplaces.market.find((item: { id: string }) => item.id === 'fruit');
+    expect((await view()).ownLife.budget.balance).toBe(12);
+    expect((await stock()).price).toBe(7);
     expect((await send(shopper.cookie, { action: 'startHobby', hobby: 'run', withNpc: false })).ok).toBe(true);
     t.advanceTo((await view()).ownLife.hobby.activity.endsAt);
     expect((await send(shopper.cookie, { action: 'goToMarket', item: 'fruit' })).ok).toBe(true);
@@ -253,6 +255,7 @@ sqliteTest('only a resident at the market can take a serving, and retrying spend
     const take = { action: 'marketSupply', choice: 'take', visitId: visit.id, revision: visit.revision, requestId: randomUUID() };
     expect((await send(shopper.cookie, take)).ok).toBe(false);
     expect((await send(clerk.cookie, take)).ok).toBe(false);
+    expect((await send(shopper.cookie, { ...take, price: 0 })).status).toBe(400);
     t.advanceTo(visit.arrivesAt);
     expect((await stock()).waiting).toBe(1);
     expect((await send(shopper.cookie, take)).ok).toBe(false);
@@ -264,11 +267,17 @@ sqliteTest('only a resident at the market can take a serving, and retrying spend
     expect((await send(shopper.cookie, take)).ok).toBe(true);
     expect((await send(shopper.cookie, take)).ok).toBe(true);
     expect((await stock()).stock).toBe(4);
+    expect((await view()).ownLife.budget.balance).toBe(5);
+    expect((await t.get(clerk.cookie)).ownLife.budget.balance).toBe(12);
     t.restart();
     t.advanceTo(visit.arrivesAt + 300_000);
     expect((await stock()).stock).toBe(4);
     expect((await view()).ownLife.routine.energy).toBe(100);
-    expect((await view()).ownLife.market.visit).toMatchObject({ result: 'supplied', item: 'fruit' });
+    expect((await view()).ownLife.market.visit).toMatchObject({ result: 'supplied', item: 'fruit', paid: 7 });
+    const worker = (await t.get(clerk.cookie)).ownLife;
+    expect(worker.budget.balance).toBe(20);
+    expect(worker.routine.entries.filter((entry: { ticketChange?: number }) => entry.ticketChange === 8)).toHaveLength(1);
+    expect((await t.get(clerk.cookie)).ownLife.budget.balance).toBe(20);
     expect((await t.get(clerk.cookie)).ownLife.market.visit).toBeUndefined();
   } finally { t.close(); }
 });
@@ -362,7 +371,7 @@ for (const reversed of [false, true]) sqliteTest('replays resident demand with a
       if (onDuty) {
         expect(after.routine.entries).toEqual(expect.arrayContaining([
           expect.objectContaining({ text: '在市集等补货 · 时令水果' }),
-          expect.objectContaining({ text: '领取并吃了时令水果', energyChange: 34 }),
+          expect.objectContaining({ text: '买了时令水果', energyChange: 34, ticketChange: -7 }),
         ]));
         const worker = await own(clerk);
         expect(worker.routine.entries).toContainEqual(expect.objectContaining({ text: '补满了市集的时令水果' }));
@@ -371,6 +380,90 @@ for (const reversed of [false, true]) sqliteTest('replays resident demand with a
         t.advanceTo(after.routine.restUntil);
         expect((await own(shopper)).routine.energy).toBe(82);
       }
+    }
+  } finally { t.close(); }
+});
+
+sqliteTest('replays a tired resident resting on a tight budget or buying fruit with earned wages', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('闻溪', 'citizen', 'run');
+    const b = await t.claim('香禾', 'service');
+    const send = async (cookie: string, action: object) => {
+      const response = await t.change({ requestId: randomUUID(), ...action }, cookie);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async () => (await t.get(a.cookie)).ownLife;
+    async function run() {
+      await send(a.cookie, { action: 'startHobby', hobby: 'run', withNpc: false });
+      t.advanceTo((await own()).hobby.activity.endsAt + 17_000);
+    }
+    await send(b.cookie, { action: 'applyJob', jobId: 'market' });
+    await send(b.cookie, { action: 'startShift' });
+    t.advanceTo((await t.get()).life.careers['02'].shift.arrivesAt);
+    await send(b.cookie, { action: 'workShift', task: { kind: 'market', item: 'fruit' } });
+    for (const item of ['fruit', 'bread'] as const) {
+      await run();
+      await send(a.cookie, { action: 'goToMarket', item });
+      const visit = (await own()).market.visit;
+      t.advanceTo(visit.arrivesAt);
+      await send(a.cookie, { action: 'marketSupply', choice: 'take', visitId: visit.id, revision: visit.revision });
+      t.advanceTo(visit.arrivesAt + 90_001);
+      if (item === 'fruit') {
+        const view = await own();
+        expect(view.budget.balance).toBe(5);
+        expect(view.market.affordableFoods).toEqual(['bread']);
+      }
+    }
+    for (let index = 0; index < 3; index++) await run();
+    await send(a.cookie, { action: 'applyJob', jobId: 'cafe' });
+    const start = await t.get(a.cookie);
+    expect(start.ownLife.budget.balance).toBe(1);
+    expect(start.ownLife.routine.energy).toBe(34);
+    t.restart();
+    const baseline = readFileSync(t.file);
+    for (const work of [false, true]) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(start.serverTime);
+      if (work) {
+        await send(a.cookie, { action: 'startShift' });
+        const shift = (await t.get()).life.careers['01'].shift;
+        t.advanceTo(shift.arrivesAt);
+        await send(a.cookie, { action: 'workStep', step: 0 });
+        expect((await own()).budget.balance).toBe(1);
+        t.advanceTo(shift.endsAt);
+        expect((await own()).budget.balance).toBe(9);
+      } else {
+        await send(a.cookie, { action: 'takeJobLeave' });
+        const denied = await t.change({ action: 'goToMarket', item: 'bread', requestId: randomUUID() }, a.cookie);
+        expect(denied.status).toBe(409);
+        expect(await denied.json()).toMatchObject({ error: '生活券不足，可以去休息。' });
+      }
+      await send(a.cookie, { action: 'setRoutine', enabled: true });
+      const before = await own();
+      expect(before.routine.next.command.action).toBe(work ? 'goToMarket' : 'restHere');
+      t.tick();
+      if (work) {
+        const visit = (await own()).market.visit;
+        expect(visit.item).toBe('fruit');
+        t.advanceTo(visit.arrivesAt);
+        t.tick();
+        const result = await own();
+        expect(result.market.visit).toMatchObject({ paid: 7, result: 'supplied' });
+        expect(result.budget.balance).toBe(2);
+        expect(result.routine.energy).toBe(36);
+      } else {
+        const after = await own();
+        t.advanceTo(after.routine.restUntil);
+        expect((await own()).budget.balance).toBe(1);
+        expect((await own()).routine.energy).toBe(82);
+        expect((await own()).routine.entries).toContainEqual(expect.objectContaining({ reason: '生活券不足，先休息恢复精力' }));
+      }
+      t.restart();
+      expect((await own()).budget.balance).toBe(work ? 2 : 1);
+      expect((await t.get(b.cookie)).ownLife.budget.balance).toBe(20);
+      expect(await t.get()).not.toHaveProperty('life.budget');
     }
   } finally { t.close(); }
 });
