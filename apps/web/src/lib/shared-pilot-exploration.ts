@@ -50,6 +50,7 @@ export function explorationScenes(state: {
 
 export function explorationView(entries?: Partial<Record<SharedPilotResidentId, FirstExploration>>) {
   const events = Object.entries(entries ?? {}).flatMap(([id, visit]) => {
+    if (!visit) return [];
     const residentId = id as SharedPilotResidentId;
     const base = { residentId, place: visit.trip.place, mode: 'DEMO' as const, provenance: SHARED_PILOT_PROVENANCE };
     return [{ ...base, id: `explore-${id}-intro`, kind: 'EXPLORATION_INTRO' as const, happenedAt: visit.startedAt,

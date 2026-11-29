@@ -8,7 +8,7 @@ import research from '../../public/nexciv-walk/research-route.json';
 import residential from '../../public/nexciv-walk/residential-route.json';
 import { cafeApproach, CAFE_COUNTER, CAFE_BENCH_FRONT, FISHING_SPOT, type CityPoint } from './cafe-geometry';
 import { COUNCIL_NOTICE_APPROACH } from './council-notice';
-import { CITY_PLACES, routeDistance, type CityDestination, type CityRegion, type CityRoute } from './city-movement';
+import { CITY_PLACES, pointAlongPath, routeDistance, type CityDestination, type CityRegion, type CityRoute } from './city-movement';
 
 type Segment = { from: CityPoint; to: CityPoint; region?: CityRegion };
 type Connection = { to: CityPoint; metres: number; region?: CityRegion };
@@ -75,6 +75,11 @@ export const CITY_MAP = {
     id, name: CITY_PLACES[id], position: locations[id],
   })),
 };
+
+// Spawn and queue additional residents on the same surveyed paths used by movement.
+export function sharedArrivalPoint(number: number) {
+  return pointAlongPath(marketPoints, (number - 2) * .95);
+}
 
 export function cityRestingPoint(place?: string, observer = false) {
   if (place === 'bench') return CAFE_BENCH_FRONT;

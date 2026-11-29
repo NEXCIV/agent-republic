@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { SHARED_PILOT_MAX_TURNS, SHARED_PILOT_RESIDENT_IDS, type SharedPilotMoveRequest, type SharedPilotPlaceId, type SharedPilotResidentId, type SharedPilotSocialRequest, type SharedPilotSurveyRequest } from '@agent-republic/domain';
+import { isLegacyResident, SHARED_PILOT_MAX_TURNS, type SharedPilotMoveRequest, type SharedPilotPlaceId, type SharedPilotResidentId, type SharedPilotSocialRequest, type SharedPilotSurveyRequest } from '@agent-republic/domain';
 import { SharedPilotError, SharedPilotStore } from './shared-pilot-store';
 import { availableSurveyIntents, meetingActive, nextSpeaker, type SharedMeeting } from './shared-pilot-social';
 import { SURVEY_CHECKPOINTS, SURVEY_OBSERVATION_MS, surveyActive } from './shared-pilot-survey';
@@ -48,7 +48,7 @@ function ruleSpeech(meeting: SharedMeeting, observation: Observation, peerUsesRu
   const text = previous ? (meeting.lines.length === SHARED_PILOT_MAX_TURNS - 1
     ? '谢谢你聊起这个。我要继续逛逛了，下次在咖啡街见。'
     : `你刚才说「${Array.from(previous.text).slice(0, 24).join('')}」让我想到，接下来也可以去别处看看。你想去哪儿？`)
-    : `${name}，${familiar ? '又见面了' : '很高兴在咖啡街认识你'}。我正想去${CITY_PLACES[PREFERENCES[actor][1]!]}看看，你呢？`;
+    : `${name}，${familiar ? '又见面了' : '很高兴在咖啡街认识你'}。我正想去${CITY_PLACES[(PREFERENCES[actor] ?? PREFERENCES['01'])[1]!]}看看，你呢？`;
   return { ...base, text };
 }
 
@@ -66,7 +66,7 @@ export class SharedPilotRuntime {
     private readonly externalResidents: readonly SharedPilotResidentId[] = []) {
     this.store = new SharedPilotStore(file, clock);
     try {
-      this.connections = SHARED_PILOT_RESIDENT_IDS.map((residentId) => ({
+      this.connections = this.store.residentIds().map((residentId) => ({
         residentId, token: this.store.issueCredential(residentId, 3600000).token, decisions: 0,
       }));
       this.notBefore = this.store.observe(this.connections[0]!.token).serverTime + 8000;
@@ -144,6 +144,10 @@ export class SharedPilotRuntime {
   }
   claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'>, profileResidents: readonly SharedPilotResidentId[], session: string) {
     const claimed = this.store.claim(profile, profileResidents, session);
+    const { residentId } = claimed.profile;
+    if (!this.connections.some(c => c.residentId === residentId)) {
+      this.connections.push({ residentId, token: this.store.issueCredential(residentId).token, decisions: 0 });
+    }
     this.start();
     return claimed;
   }
@@ -264,7 +268,7 @@ export class SharedPilotRuntime {
   }
 
   private surveyTick(connection: RuleConnection, observation: Observation): boolean {
-    if (!this.socialEnabled) return false;
+    if (!this.socialEnabled || !isLegacyResident(connection.residentId)) return false;
     const { task, arrived, eligibleMeetingId } = observation.survey;
     const at = observation.serverTime;
     const actor = connection.residentId;
@@ -298,7 +302,7 @@ export class SharedPilotRuntime {
   }
 
   private socialTick(connection: RuleConnection, observation: Observation, peerUsesRules: boolean): boolean {
-    if (!this.socialEnabled) return false;
+    if (!this.socialEnabled || !isLegacyResident(connection.residentId)) return false;
     const { meeting, arrived } = observation.social;
     const at = observation.serverTime;
     const own = observation.residents.find(({ residentId }) => residentId === connection.residentId)!;
@@ -336,7 +340,7 @@ export class SharedPilotRuntime {
     const own = observation.residents.find(({ residentId }) => residentId === connection.residentId)!;
     if (own.movement?.status === 'walking' || observation.serverTime < this.notBefore
       || (own.movement && observation.serverTime < own.movement.arrivesAt + DWELL_MS)) return null;
-    const preferences = PREFERENCES[connection.residentId];
+    const preferences = PREFERENCES[connection.residentId] ?? PREFERENCES['01'];
     const peer = observation.residents.find(({ residentId }) => residentId !== connection.residentId);
     const peerDestination = peer?.movement?.status === 'walking' ? peer.movement.destination.place : peer?.place;
     const index = preferences.indexOf(own.place);
@@ -353,6 +357,7 @@ export class SharedPilotRuntime {
   private theatreTick(connection: RuleConnection, observation: Observation) {
     const { theatre, serverTime } = observation;
     const actor = connection.residentId;
+    if (!isLegacyResident(actor)) return false;
     if (['en-route', 'waiting', 'entering', 'seated', 'leaving'].includes(theatre.residents[actor].status)) return true;
     const action = (['accept', 'attend', 'skip'] as const).map(decision =>
       theatre.availableActions.find(option => option.residentId === actor && option.decision === decision)).find(Boolean);
@@ -394,10 +399,11 @@ export class SharedPilotRuntime {
         if (!(error instanceof SharedPilotError) || error.code !== 'CONFLICT') throw error;
       }
     }
+    const autoHobbies = this.store.autoHobbyResidents();
     let hobbyStarted = false;
     for (const connection of this.connections) {
       const { residentId, token } = connection;
-      if (!firstObservation.profiles.some(profile => profile.residentId === residentId) || this.modelRuns.has(residentId)
+      if (!autoHobbies.has(residentId) || this.modelRuns.has(residentId)
         || this.modelProfile(residentId).mcpConnected) continue;
       const observation = this.observeConnection(connection);
       const command = chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime);
@@ -411,7 +417,7 @@ export class SharedPilotRuntime {
     }
     if (hobbyStarted || firstObservation.life.hobbies.activities.length > 0) return;
     if (external.size === this.connections.length) {
-      // With both residents externally controlled, keep settling accepted actions and deadlines.
+      // Deadlines have been settled even when every resident has an external driver.
       return;
     }
     for (const connection of this.connections) {
@@ -419,7 +425,7 @@ export class SharedPilotRuntime {
       const observation = connection === this.connections[0] ? firstObservation : this.observeConnection(connection);
       const offer = observation.lifeSelf.inbox[0];
       if (offer?.canAccept && observation.serverTime >= offer.createdAt + 1400) {
-        const relationship = observation.lifeSelf.relationship;
+        const relationship = observation.lifeSelf.relationships[offer.from] ?? observation.lifeSelf.relationship;
         const decision = offer.verb !== 'apologize' && (relationship.tension >= 16
           || (offer.verb === 'help' && relationship.familiarity < 3)) ? 'decline' : 'accept';
         try { this.store.lifeAction(connection.token, { action: 'socialReply', requestId: randomUUID(), offerId: offer.id, decision }); }
@@ -465,6 +471,7 @@ export class SharedPilotRuntime {
   snapshot() {
     const { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life } = this.observeConnection(this.connections[0]!);
     const external = this.externallyControlled(profiles);
+    const autoHobbies = this.store.autoHobbyResidents();
     return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life,
       engines: this.connections.map(({ residentId }) => {
         const run = this.modelRuns.get(residentId);
@@ -475,8 +482,7 @@ export class SharedPilotRuntime {
         if (!external.has(residentId)) return { residentId, driver: 'RULES' as const };
         const lastCall = this.lastExternalCallAt.get(residentId);
         const connected = lastCall !== undefined && serverTime - lastCall <= 120000;
-        if (!connected && profiles.some(profile => profile.residentId === residentId)
-          && this.observeConnection(this.connections.find(connection => connection.residentId === residentId)!).lifeSelf.hobby.auto) {
+        if (!connected && autoHobbies.has(residentId)) {
           return { residentId, driver: 'RULES' as const };
         }
         return { residentId, driver: 'EXTERNAL' as const, connected };

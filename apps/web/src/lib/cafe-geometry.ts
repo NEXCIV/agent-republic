@@ -23,6 +23,12 @@ const counterToMarketSidewalk: CityPoint[] = [
   [crossingX, pavement, 60.35],
 ];
 
+// Two additional meeting spots on the café side of the crossing.
+export const CAFE_SIDEWALK_PAIRS: readonly (readonly [CityPoint, CityPoint])[] = [
+  [counterToMarketSidewalk[1]!, counterToMarketSidewalk[2]!],
+  [counterToMarketSidewalk[3]!, counterToMarketSidewalk[4]!],
+];
+
 function marketCrossing(route: CityPoint[]) {
   let nearest = 0;
   let distance = Infinity;

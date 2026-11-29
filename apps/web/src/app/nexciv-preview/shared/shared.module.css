@@ -7,7 +7,7 @@
 .cameraActions button[aria-pressed="true"] { border-color: #f0b90b; background: #f0b90b; color: #141619; }
 .cameraActions button:disabled { opacity: .5; cursor: default; }
 .residents,.journal { position: absolute; z-index: 1; background: var(--panel); border: 1px solid var(--stroke); border-radius: 8px; padding: 16px; box-shadow: 0 8px 20px #14161955; }
-.residents { top: var(--view-header-end); left: var(--edge); width: 292px; }
+.residents { top: var(--view-header-end); left: var(--edge); width: 292px; max-height: calc(100% - var(--view-header-end) - var(--dock-height)); overflow-y: auto; }
 .panelHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .panelHead h1,.panelHead h2 { margin: 0; color: #f3e5be; font-size: 18px; letter-spacing: 0; }
 .panelHead span,.panelHead small { color: #d0ad57; font-size: 12px; font-variant-numeric: tabular-nums; }

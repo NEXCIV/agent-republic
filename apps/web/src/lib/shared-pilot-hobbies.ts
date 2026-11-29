@@ -1,4 +1,4 @@
-import { SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
+import { SHARED_PILOT_PROVENANCE, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
 import type { CityPoint } from './cafe-geometry';
 import { positionOnWalk, type CityWalk } from './city-movement';
@@ -96,8 +96,9 @@ export function updateHobby(state: HobbyState, residentId: Resident, action: Hob
 
 export function advanceHobbies(state: HobbyState, at: number, canLeave: (resident: Resident) => boolean,
   tryDepart: (activity: HobbyActivity) => HobbyActivity | undefined) {
+  const residents = Object.keys(state.profiles) as Resident[];
   let changed = false;
-  for (const resident of SHARED_PILOT_RESIDENT_IDS) {
+  for (const resident of residents) {
     const profile = state.profiles[resident];
     const activity = profile?.activity;
     if (!profile || !activity || activity.stage === 'inviting') continue;
@@ -119,11 +120,11 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
       changed = true;
     }
   }
-  for (const resident of SHARED_PILOT_RESIDENT_IDS) {
+  for (const resident of residents) {
     const profile = state.profiles[resident];
     const activity = profile?.activity;
     if (!profile || activity?.stage !== 'inviting' || at < activity.startsAt + REPLY_MS) continue;
-    const guideBusy = SHARED_PILOT_RESIDENT_IDS.some(other => {
+    const guideBusy = residents.some(other => {
       const otherActivity = state.profiles[other]?.activity;
       return other !== resident && otherActivity?.npc === 'guide' && hobbyOccupied(state, other, at);
     });
@@ -143,7 +144,7 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
 }
 
 export function hobbyProjection(state: HobbyState | undefined) {
-  return { events: state?.events ?? [], activities: SHARED_PILOT_RESIDENT_IDS.flatMap(resident => {
+  return { events: state?.events ?? [], activities: (Object.keys(state?.profiles ?? {}) as Resident[]).flatMap(resident => {
     const activity = state?.profiles[resident]?.activity;
     return activity ? [activity] : [];
   }) };

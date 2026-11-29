@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
-import { CAFE_COUNTER, CAFE_STALL, type CityPoint } from './cafe-geometry';
+import { CAFE_BENCH_FRONT, CAFE_COUNTER, CAFE_STALL, type CityPoint } from './cafe-geometry';
 
 export const COFFEE_MENU = { 'flat-white': '馥芮白', americano: '美式咖啡' } as const;
 const drinkSchema = z.enum(['flat-white', 'americano']);
@@ -38,7 +38,15 @@ export const CAFE_QUEUE: Record<Resident, CityPoint> = {
   '01': [12.6, CAFE_COUNTER[1], 70.85],
   '02': [11.675, CAFE_COUNTER[1], 70.45],
 };
-const APPROACH = { '01': 1250, '02': 2200 };
+export function coffeeQueuePoint(id: Resident): CityPoint {
+  const fixed = CAFE_QUEUE[id];
+  if (fixed) return fixed;
+  // The counter and the bench share a measured level sidewalk.
+  const ratio = (Number(id.slice(1)) - 2) / 29;
+  return [CAFE_COUNTER[0] + (CAFE_BENCH_FRONT[0] - CAFE_COUNTER[0]) * ratio, CAFE_COUNTER[1],
+    CAFE_COUNTER[2] + (CAFE_BENCH_FRONT[2] - CAFE_COUNTER[2]) * ratio];
+}
+const approach = (id: Resident) => id === '01' ? 1250 : 2200;
 const PREPARATION_MS = 5600;
 const SERVICE_SLOT_MS = 10000;
 export const COFFEE_HANDOFF_MS = 1250;
@@ -59,13 +67,13 @@ export function cafePose(order: { residentId: Resident; servesAt: number | null;
   if (servesAt === null || readyAt === null || finishedAt === null || at < servesAt || at >= finishedAt) return;
   const departureAt = readyAt + COFFEE_RELEASE_MS;
   const leaving = at >= departureAt;
-  const walking = at < servesAt + APPROACH[residentId] || leaving;
-  const start = CAFE_QUEUE[residentId];
+  const walking = at < servesAt + approach(residentId) || leaving;
+  const start = coffeeQueuePoint(residentId);
   const turn: CityPoint = residentId === '01' ? start : [11.66, start[1], 71.56];
   const distanceToTurn = Math.hypot(turn[0] - start[0], turn[2] - start[2]);
   const distanceToCounter = Math.hypot(CAFE_COUNTER[0] - turn[0], CAFE_COUNTER[2] - turn[2]);
   const length = distanceToTurn + distanceToCounter;
-  const progress = leaving ? 1 - (at - departureAt) / (finishedAt - departureAt) : Math.min(1, (at - servesAt) / APPROACH[residentId]);
+  const progress = leaving ? 1 - (at - departureAt) / (finishedAt - departureAt) : Math.min(1, (at - servesAt) / approach(residentId));
   const distance = progress * length;
   const position = (metres: number): CityPoint => {
     const d = Math.max(0, Math.min(length, metres));
@@ -82,7 +90,7 @@ function sipTiming(start: number | null) {
 
 function stateAt(row: OrderRow, at: number) {
   const { serves_at: servesAt, resident_id: residentId } = row;
-  const counterAt = servesAt === null ? null : servesAt + APPROACH[residentId];
+  const counterAt = servesAt === null ? null : servesAt + approach(residentId);
   const readyAt = counterAt === null ? null : row.prepared_at === null ? counterAt + PREPARATION_MS
     : Math.min(counterAt + PREPARATION_MS, Math.max(counterAt + 1_600, row.prepared_at + 800));
   const finishedAt = servesAt === null ? null : servesAt + SERVICE_SLOT_MS;

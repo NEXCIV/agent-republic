@@ -51,7 +51,10 @@ export function createCoffeeService() {
   const body = new THREE.CylinderGeometry(0.054, 0.042, 0.132, 20);
   const lid = new THREE.CylinderGeometry(cupRim, 0.055, 0.017, 20);
   const sleeve = new THREE.CylinderGeometry(0.0515, 0.0468, 0.061, 20);
-  const cups = Object.fromEntries((['01', '02'] as const).map((id) => {
+  const cups = new Map<Resident, THREE.Group>();
+  function cupFor(id: Resident) {
+    const cached = cups.get(id);
+    if (cached) return cached;
     const cup = new THREE.Group();
     cup.name = `Coffee cup ${id}`;
     const top = new THREE.Mesh(lid, cork);
@@ -61,8 +64,9 @@ export function createCoffeeService() {
     cup.add(new THREE.Mesh(body, paper), wrap, top);
     cup.visible = false;
     group.add(cup);
-    return [id, cup];
-  })) as Record<Resident, THREE.Group>;
+    cups.set(id, cup);
+    return cup;
+  }
   const rigs = new WeakMap<THREE.Object3D, Arm | undefined>();
   const posed = new Set<Arm>();
   const center = new THREE.Vector3();
@@ -134,7 +138,7 @@ export function createCoffeeService() {
   function pose(id: Resident, order: Order | undefined, character: Guest, vendor: THREE.Object3D | undefined,
     now: number, reduced: boolean) {
     const actor = character.patrol.root;
-    const cup = cups[id];
+    const cup = cupFor(id);
     cup.visible = false;
     if (order?.readyAt == null || order.finishedAt == null || !actor.visible ||
       now < order.readyAt - COFFEE_HANDOFF_MS || now >= Math.max(order.finishedAt + COFFEE_CARRY_MS, order.sip?.endsAt ?? 0)) return;
@@ -175,7 +179,7 @@ export function createCoffeeService() {
     reset() {
       for (const arm of posed) arm.bones.forEach((bone, index) => bone.quaternion.copy(arm.pose[index]!));
       posed.clear();
-      cups['01'].visible = cups['02'].visible = false;
+      for (const cup of cups.values()) cup.visible = false;
     },
     dispose() {
       body.dispose(); lid.dispose(); sleeve.dispose();

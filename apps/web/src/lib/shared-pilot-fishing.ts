@@ -10,6 +10,12 @@ export const PIER_ANGLER = { kind: 'person', id: 'pier.angler' } as const;
 export const PIER_ANGLER_NAME = '北岸钓客 · 阿澄';
 export const ANGLER_POSITION: CityPoint = [72.45, 0.09, -186.8];
 export const FISHING_WAIT: Record<Resident, CityPoint> = { '01': [71, 0.09, -188], '02': [71.85, 0.09, -188] };
+export function fishingWaitPoint(id: Resident): CityPoint {
+  const fixed = FISHING_WAIT[id];
+  if (fixed) return fixed;
+  return [71.85, .09, -188 - 2 * (Number(id.slice(1)) - 2) / 29];
+}
+
 const approach = 3100;
 const cast = 1500;
 const wait = 10000;
@@ -78,7 +84,7 @@ export function fishingPose(visit: { residentId: Resident; startsAt: number | nu
   const elapsed = at - visit.startsAt;
   if (elapsed < 0 || elapsed >= FISHING_TIMING.total) return;
   const phase = phaseAt(elapsed);
-  const start = FISHING_WAIT[visit.residentId];
+  const start = fishingWaitPoint(visit.residentId);
   const [x, y, z] = FISHING_SPOT;
   const facing: CityPoint = [x + 2, y, z];
   const leaveElapsed = elapsed - (FISHING_TIMING.total - leave);
@@ -145,7 +151,7 @@ export class FishingVisits {
     const receipt = (acceptedAt: number) => ({ state: 'accepted' as const, action: input.action, acceptedAt, visitId: input.visitId, requestId: input.requestId });
     if (prior) return prior.selected === input.action && prior.spotId === spotId ? receipt(prior.acceptedAt) : { state: 'stale' as const };
     if (row.starts_at === null) return { state: 'stale' as const };
-    const next = changeLakeTrip(plan, input, row.starts_at, FISHING_WAIT[actor], at, row.movement_seq);
+    const next = changeLakeTrip(plan, input, row.starts_at, fishingWaitPoint(actor), at, row.movement_seq);
     if (!next) return { state: 'stale' as const };
     this.db.prepare('UPDATE shared_pilot_fishing SET lake_json=? WHERE movement_seq=?').run(JSON.stringify(next), row.movement_seq);
     return receipt(at);
@@ -171,7 +177,7 @@ export class FishingVisits {
     const visits = rows.map(row => {
       const startsAt = row.starts_at;
       const lake = lakeOf(row);
-      const view = lake && startsAt !== null ? lakeTripView(lake, startsAt, FISHING_WAIT[row.resident_id], at) : null;
+      const view = lake && startsAt !== null ? lakeTripView(lake, startsAt, fishingWaitPoint(row.resident_id), at) : null;
       const endsAt = view ? (view.pose.stage === 'completed' ? view.endsAt : null) : rowEnd(row, lake);
       const stageAt = view?.pose.stage;
       const stage: FishingStage = at < row.arrives_at ? 'travelling' : startsAt === null || at < startsAt ? 'queued'

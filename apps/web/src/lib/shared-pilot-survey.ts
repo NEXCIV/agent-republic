@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { type SharedPilotResidentId, type SharedPilotSurveyRequest } from '@agent-republic/domain';
+import { isLegacyResident, type SharedPilotResidentId, type SharedPilotSurveyRequest } from '@agent-republic/domain';
 import type { CityPoint } from './cafe-geometry';
 import { surveyAgreement, type SharedMeeting, type SocialResident } from './shared-pilot-social';
 import { SURVEY_OBSERVATION_MS, WORKS_CHECKS } from './shared-pilot-works';
@@ -10,7 +10,7 @@ export const SURVEY_CHECKPOINTS = {
   '01': WORKS_CHECKS['entrance-path'],
   '02': WORKS_CHECKS['pedestrian-passage'],
 } as const;
-type CheckId = typeof SURVEY_CHECKPOINTS[Resident]['checkId'];
+type CheckId = typeof SURVEY_CHECKPOINTS[keyof typeof SURVEY_CHECKPOINTS]['checkId'];
 type SurveyPhase = 'proposed' | 'accepted' | 'surveying' | 'completed' | 'declined' | 'expired';
 type SurveyKind = 'SURVEY_PROPOSED' | 'SURVEY_ACCEPTED' | 'SURVEY_DECLINED' | 'SURVEY_ON_SITE' | 'SURVEY_INSPECTING' | 'SURVEY_RECORDED' | 'SURVEY_COMPLETED' | 'SURVEY_EXPIRED';
 export type SurveyFinding = { residentId: Resident; checkId: CheckId; label: string; position: CityPoint; startedAt: number; recordedAt: number; text: string };
@@ -30,6 +30,7 @@ export function emptySurveyState(): SurveyState {
 
 export function surveyActive(task: SurveyTask | null) { return !!task && ['proposed', 'accepted', 'surveying'].includes(task.status); }
 export function atSurveyPoint(resident: SocialResident) {
+  if (!isLegacyResident(resident.residentId)) return false;
   const { x, z } = SURVEY_CHECKPOINTS[resident.residentId];
   return !resident.moving && Math.hypot(resident.position[0] - x, resident.position[2] - z) < .08;
 }
@@ -58,7 +59,7 @@ export function advanceSurvey(state: SurveyState, at: number, residents: SocialR
   return false;
 }
 
-export function performSurvey(state: SurveyState, actor: Resident, request: SharedPilotSurveyRequest, at: number, residents: SocialResident[], meeting: SharedMeeting | null): SurveyReceipt {
+export function performSurvey(state: SurveyState, actor: keyof typeof SURVEY_CHECKPOINTS, request: SharedPilotSurveyRequest, at: number, residents: SocialResident[], meeting: SharedMeeting | null): SurveyReceipt {
   const fingerprint = JSON.stringify(request);
   const replay = state.requests[actor][request.requestId];
   if (replay) {

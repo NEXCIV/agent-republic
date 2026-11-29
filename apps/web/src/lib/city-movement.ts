@@ -73,10 +73,14 @@ export function positionOnWalk(walk: CityWalk, time: number): CityPoint {
   if (time <= walk.startedAt) return walk.points[0]!;
   const { progress, stop } = cityWalkTiming(walk, time);
   if (stop) return stop.position;
-  let remaining = walk.metres * progress;
-  for (let i = 1; i < walk.points.length; i++) {
-    const from = walk.points[i - 1]!;
-    const to = walk.points[i]!;
+  return pointAlongPath(walk.points, walk.metres * progress);
+}
+
+export function pointAlongPath(points: CityPoint[], metres: number): CityPoint {
+  let remaining = Math.max(0, metres);
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1]!;
+    const to = points[i]!;
     const span = routeDistance(from, to);
     if (remaining <= span && span > 0) {
       const ratio = remaining / span;
@@ -84,5 +88,5 @@ export function positionOnWalk(walk: CityWalk, time: number): CityPoint {
     }
     remaining -= span;
   }
-  return walk.points.at(-1)!;
+  return points.at(-1)!;
 }

@@ -43,7 +43,7 @@ const action = z.union([
     z.strictObject({ kind: z.literal('pier'), zone: z.enum(['reeds', 'dock', 'deep']) }),
     z.strictObject({ kind: z.literal('theatre'), bulletin: z.string().regex(/^(available|negotiating|cancelled|scheduled|open|finished):[0-9]{1,16}$/) }),
   ]) }),
-  z.strictObject({ requestId, action: z.literal('socialOffer'), target: z.enum(['01', '02']),
+  z.strictObject({ requestId, action: z.literal('socialOffer'), target: z.string().regex(/^(?:01|02|P(?:[3-9]|[12][0-9]|30))$/),
     verb: z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']) }),
   z.strictObject({ requestId, action: z.literal('socialReply'), offerId: z.uuidv4(), decision: z.enum(['accept', 'decline']) }),
   z.strictObject({ requestId, action: z.literal('setHobby'), hobby: z.enum(['photo', 'run']), auto: z.boolean() }),
@@ -86,7 +86,7 @@ const resolution = z.union([
 serveStdio(() => {
   const server = new McpServer({ name: 'nexciv-shared', version: '0.9.0' });
   server.registerTool('observe_shared_city', {
-    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作及兴趣动作，可把 command 交给 act_in_shared_city。兴趣观察还包括和阿榆的熟悉度及参加过的活动。theatre 提供场次及可选动作。',
+    description: '读取本居民的附近、纸条、行程和城市状态。life.workplaces 显示市集库存、巡护记录和剧场公告。lifeSelf.socialActions 含可选对象 target，lifeSelf.relationships 和 inbox 提供私人关系及收到的邀约。lifeSelf.careerActions 和 lifeSelf.hobby.options 列出可用的工作及兴趣动作，可把 command 交给 act_in_shared_city。兴趣观察还包括和阿榆的熟悉度及参加过的活动。theatre 提供场次及可选动作。',
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {

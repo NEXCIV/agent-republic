@@ -1,13 +1,21 @@
 import { z } from 'zod';
 
 /**
- * E3-05: isolated local DEMO movement vocabulary. These fixed slots are
- * simulation characters, not Agent ID owners or claims to chain citizenship.
+ * E3-05 local DEMO. The original pair also runs the scripted city scenarios.
+ * Additional simulation residents are created when a player joins.
  * The caller's resident is resolved by the service; no identity, route,
  * timing, or claimed result is accepted in the action request.
  */
 export const SHARED_PILOT_RESIDENT_IDS = ['01', '02'] as const;
-export type SharedPilotResidentId = (typeof SHARED_PILOT_RESIDENT_IDS)[number];
+export type SharedPilotLegacyId = (typeof SHARED_PILOT_RESIDENT_IDS)[number];
+export type SharedPilotResidentId = SharedPilotLegacyId | `P${number}`;
+export const SHARED_CITY_RESIDENT_IDS: readonly SharedPilotResidentId[] = [
+  ...SHARED_PILOT_RESIDENT_IDS,
+  ...Array.from({ length: 28 }, (_, i): SharedPilotResidentId => `P${i + 3}`),
+];
+export function isLegacyResident(id: SharedPilotResidentId): id is SharedPilotLegacyId {
+  return id === '01' || id === '02';
+}
 
 export const SHARED_PILOT_PLACE_IDS = ['cafe', 'plaza', 'governance', 'works', 'pier', 'forum'] as const;
 export type SharedPilotPlaceId = (typeof SHARED_PILOT_PLACE_IDS)[number];

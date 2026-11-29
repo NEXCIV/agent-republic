@@ -121,23 +121,23 @@ function replyTime(deadline: number, at: number) {
   return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ''}`;
 }
 
-export function ResidentSocialPanel({ own, at, connected, peerName, inboxOnly = false }: LifeProps & { peerName: string; inboxOnly?: boolean }) {
+export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly = false }: LifeProps & { names: Record<string, string>; peer?: OwnLifeView['socialActions'][number]['command']['target']; inboxOnly?: boolean }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
-  const { familiarity, trust, tension } = own.relationship;
+  const { familiarity, trust, tension } = (peer && own.relationships[peer]) || own.relationship;
   const relation = tension >= 16 ? '有些紧张' : trust >= 16 ? '朋友' : familiarity >= 3 ? '认识' : '陌生';
-  const lastOffer = own.outbox.at(-1);
-  const lastMemory = own.socialMemories.at(-1);
+  const lastOffer = own.outbox.filter(offer => !peer || offer.to === peer).at(-1);
+  const lastMemory = own.socialMemories.filter(memory => !peer || memory.peer === peer).at(-1);
 
   if (inboxOnly && !own.inbox.length && !lastMemory && !lastOffer) return null;
   return <section className={`${styles.cafeVendor} ${styles.lifePanel}`} aria-label={inboxOnly ? '社交收件' : '居民社交'}>
-    <h3>{inboxOnly ? '社交收件' : `与${peerName}互动`}</h3>
+    <h3>{inboxOnly ? '社交收件' : `与${peer && (names[peer] ?? peer)}互动`}</h3>
     {!inboxOnly && <>
       <div className={styles.lifeCard}>
         <strong>关系 · {relation}</strong>
         <small>熟悉 {familiarity} · 信任 {trust}{tension > 0 ? ` · 摩擦 ${tension}` : ''}</small>
       </div>
       <div className={styles.lifeSocialOptions}>
-        {own.socialActions.map(option => <div key={option.label}>
+        {own.socialActions.filter(option => option.command.target === peer).map(option => <div key={option.label}>
           <button type="button" disabled={locked || Boolean(option.reason)} title={option.reason}
             onClick={() => void submit(option.command, ['greet', 'disagree'].includes(option.command.verb) ? '互动已记录。' : '已发送，等待对方回应。')}>
             {option.label}
@@ -146,16 +146,16 @@ export function ResidentSocialPanel({ own, at, connected, peerName, inboxOnly = 
         </div>)}
       </div>
     </>}
-    {lastOffer && <p className={styles.lifeMeta}>{CITY_SOCIAL[lastOffer.verb]} · {
+    {lastOffer && <p className={styles.lifeMeta}>{names[lastOffer.to] ?? lastOffer.to} · {CITY_SOCIAL[lastOffer.verb]} · {
       lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
     }</p>}
     {lastMemory && <div className={styles.lifeCard}>
       <strong>居民回忆</strong>
-      <p>在咖啡街和{peerName}见了面。</p>
+      <p>在咖啡街和{names[lastMemory.peer] ?? lastMemory.peer}见了面。</p>
       <time dateTime={new Date(lastMemory.happenedAt).toISOString()}>{new Date(lastMemory.happenedAt).toLocaleString('zh-CN')}</time>
     </div>}
-    {own.inbox.map(offer => <div key={offer.id} className={styles.lifeCard}>
-      <strong>{peerName}发来「{CITY_SOCIAL[offer.verb]}」</strong>
+    {own.inbox.filter(offer => !peer || offer.from === peer).map(offer => <div key={offer.id} className={styles.lifeCard}>
+      <strong>{names[offer.from] ?? offer.from}发来「{CITY_SOCIAL[offer.verb]}」</strong>
       <small>还可回应 {replyTime(offer.deadline, at)}{!offer.canAccept && ' · 在相关地点空闲时可接受'}</small>
       <div className={styles.lifeButtons}>
         <button type="button" disabled={locked || !offer.canAccept} onClick={() => void submit({ action: 'socialReply', offerId: offer.id, decision: 'accept' }, '已接受。')}>接受</button>

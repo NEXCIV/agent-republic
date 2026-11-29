@@ -2,7 +2,7 @@ import { Resolver } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { SHARED_PILOT_MAX_TURNS, SHARED_PILOT_PLACE_IDS, SHARED_PILOT_SPEECH_LIMIT, sharedPilotSpeechSchema, sharedPilotSurveyIntentSchema,
+import { isLegacyResident, SHARED_PILOT_MAX_TURNS, SHARED_PILOT_PLACE_IDS, SHARED_PILOT_SPEECH_LIMIT, sharedPilotSpeechSchema, sharedPilotSurveyIntentSchema,
   type SharedPilotMoveRequest, type SharedPilotSocialRequest, type SharedPilotSurveyRequest } from '@agent-republic/domain';
 import { SharedPilotError, type SharedPilotStore } from './shared-pilot-store';
 import { availableSurveyIntents, meetingActive, nextSpeaker } from './shared-pilot-social';
@@ -214,8 +214,8 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
     { id: 'explore:look', label: '看看这里正在发生什么', exploration: { action: 'exploreArrival', activity: 'look' } },
   ];
   const choices: Choice[] = [{ id: 'wait', label: '休息或等待' }];
-  const shift = observation.life.careers[actor].shift;
-  if (observation.life.outing) return choices;
+  const shift = observation.life.careers[actor]?.shift;
+  if (observation.life.outings.some(outing => outing.participants.includes(actor))) return choices;
   if (shift && shift.stage !== 'completed') {
     for (const { command, label, reason } of observation.lifeSelf.careerActions) {
       if (!reason && (command.action === 'workStep' || command.action === 'workShift')) {
@@ -265,7 +265,7 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   if (observation.bench.visits.some(visit => visit.residentId === actor && visit.stage !== 'completed')) return choices;
   if (observation.council.visits.some(visit => visit.residentId === actor && visit.stage !== 'completed')) return choices;
   const task = survey.task;
-  if (task && surveyActive(task)) {
+  if (isLegacyResident(actor) && task && surveyActive(task)) {
     if (task.status === 'proposed' && task.invitee === actor) {
       for (const decision of ['accept', 'decline'] as const) add(`survey:${task.id}:${decision}`, decision === 'accept' ? '接受共同调研' : '婉拒共同调研',
         { action: 'respondSurvey', taskId: task.id, decision, requestId: randomUUID() });
@@ -280,7 +280,7 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
     return choices;
   }
   const meeting = social.meeting;
-  if (meeting && meetingActive(meeting)) {
+  if (isLegacyResident(actor) && meeting && meetingActive(meeting)) {
     if (meeting.status === 'invited' && meeting.invitee === actor) {
       for (const decision of ['accept', 'decline'] as const) add(`meeting:${meeting.id}:${decision}`, decision === 'accept' ? '接受咖啡街邀请' : '婉拒邀请',
         { action: 'respond', meetingId: meeting.id, decision, requestId: randomUUID() });
@@ -319,10 +319,10 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   const inspections = works.visits.filter(visit => visit.stage !== 'completed');
   if (!followUp && !activeBriefs.length && !inspections.length && !fishingActive.length
     && !observation.bench.occupied && !cafe.orders.some(order => order.stage !== 'completed')) {
-    if (observation.profiles.length < 2) {
+    if (isLegacyResident(actor) && observation.profiles.length < 2) {
       add(`invite:${peer}`, '邀请另一位居民到咖啡街见面', { action: 'invite', target: peer, venue: 'cafe', requestId: randomUUID() });
     }
-    if (survey.eligibleMeetingId) add(`survey:${survey.eligibleMeetingId}:propose`, '提议共同调研公共建设中心',
+    if (isLegacyResident(actor) && survey.eligibleMeetingId) add(`survey:${survey.eligibleMeetingId}:propose`, '提议共同调研公共建设中心',
       { action: 'proposeSurvey', meetingId: survey.eligibleMeetingId, requestId: randomUUID() });
   }
   if (own.place === 'cafe' && !cafe.orders.some(order => order.residentId === actor && at < (order.finishedAt ?? at) + 60000)) {
@@ -347,22 +347,32 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   if (!observation.pendingWorksGoal && observation.nearby.some(item => item.kind === 'object' && item.id === BENCH_ID && item.available)) {
     add(`${prefix}rest:bench`, '在附近的咖啡街长椅坐一会儿', { action: 'restAtBench', benchId: BENCH_ID, requestId: randomUUID() });
   }
-  for (const option of [...observation.lifeSelf.careerActions, ...observation.lifeSelf.socialActions]) {
-    const { command, label, reason } = option;
+  for (const { command, label, reason } of observation.lifeSelf.careerActions) {
     if (reason || command.action === 'quitJob' || command.action === 'takeJobLeave') continue;
-    const code = 'jobId' in command ? command.jobId : 'verb' in command ? command.verb : '';
+    const code = 'jobId' in command ? command.jobId : '';
     add(`life:${command.action}:${code}`, label, { ...command, requestId: randomUUID() });
   }
   return followUp ? choices.slice(1) : choices;
 }
 
 export function modelChoices(observation: ModelObservation, canAskCafe = true): Choice[] {
-  const offer = observation.lifeSelf.inbox.find(entry => entry.canAccept);
-  if (offer) return (['accept', 'decline'] as const).map(decision => ({
-    id: `life:reply:${offer.id}:${decision}`, label: `${decision === 'accept' ? '接受' : '婉拒'}${offer.from} 号的「${CITY_SOCIAL[offer.verb]}」`,
-    command: { action: 'socialReply', requestId: randomUUID(), offerId: offer.id, decision },
-  }));
   const choices = availableModelChoices(observation, canAskCafe);
+  if (observation.profiles.length >= 2 || !['intro', 'onSite'].includes(observation.firstExploration?.phase ?? '')) {
+    for (const { command, label, reason } of observation.lifeSelf.socialActions) {
+      if (reason) continue;
+      const name = observation.profiles.find(profile => profile.residentId === command.target)?.name ?? command.target;
+      choices.push({ id: `life:socialOffer:${command.verb}:${command.target}`, label: `${label} · ${name}`, command: { ...command, requestId: randomUUID() } });
+    }
+  }
+  if (observation.lifeSelf.inbox.length) {
+    if (!choices.some(choice => choice.id === 'wait')) choices.push({ id: 'wait', label: '晚些回应邀请' });
+    const replies = observation.lifeSelf.inbox.flatMap(offer => (['accept', 'decline'] as const)
+      .filter(decision => decision !== 'accept' || offer.canAccept).map(decision => ({
+        id: `life:reply:${offer.id}:${decision}`, label: `${decision === 'accept' ? '接受' : '婉拒'}${offer.from} 号的「${CITY_SOCIAL[offer.verb]}」`,
+        command: { action: 'socialReply' as const, requestId: randomUUID(), offerId: offer.id, decision },
+      })));
+    return [...replies, ...choices];
+  }
   const pending = observation.playerNotes.find(note => note.status === 'pending');
   if (!pending || observation.pendingWorksGoal || meetingActive(observation.social.meeting) || surveyActive(observation.survey.task)) {
     return choices;
@@ -405,7 +415,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       lastResult: observation.fishing.visits.filter(visit => visit.residentId === observation.viewerResidentId && visit.result).at(-1)?.result?.text },
     memories: observation.privateSocial.memories.slice(-3).map(({ text }) => text),
     life: { career: observation.life.careers[observation.viewerResidentId], experience: observation.lifeSelf.experience,
-      relationship: observation.lifeSelf.relationship, recent: observation.life.events.slice(-5).map(event => event.text),
+      relationships: observation.lifeSelf.relationships, recent: observation.life.events.slice(-5).map(event => event.text),
       workplaces: observation.life.workplaces, socialMemories: observation.lifeSelf.socialMemories.slice(-4),
       hobby: { preference: observation.lifeSelf.hobby.preference, recent: observation.lifeSelf.hobby.records.slice(-4),
         guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
@@ -415,7 +425,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
     lastBenchRest: observation.recentRest,
     councilAgenda: observation.council.events.some(event => event.residentId === observation.viewerResidentId) ? observation.council.agenda : undefined,
     theatre: { phase: observation.theatre.phase, offer: observation.theatre.offer, booking: observation.theatre.booking,
-      travelSeconds: observation.theatre.residents[observation.viewerResidentId].travelSeconds },
+      travelSeconds: isLegacyResident(observation.viewerResidentId) ? observation.theatre.residents[observation.viewerResidentId].travelSeconds : undefined },
     choices: choices.map(({ id, label, speech, exploration }) => ({ id, label, surveyIntents: speech?.surveyIntents, exploration })),
   };
   const tokenLimit = config.endpoint.hostname === MIMO_HOST

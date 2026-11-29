@@ -1,4 +1,4 @@
-import { SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
+import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
 import { hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyState } from './shared-pilot-hobbies';
 import { recordWork, workplaceView, workTaskId, workTaskSchema, workTasks, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
@@ -20,7 +20,7 @@ export const CITY_SOCIAL = {
 type Resident = SharedPilotResidentId;
 const jobSchema = z.enum(['cafe', 'works', 'market', 'pier', 'theatre']);
 const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']);
-const targetSchema = z.enum(SHARED_PILOT_RESIDENT_IDS);
+const targetSchema = z.custom<Resident>(value => SHARED_CITY_RESIDENT_IDS.some(id => id === value));
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('applyJob'), requestId, jobId: jobSchema }).strict(),
@@ -42,7 +42,7 @@ type Career = { jobId?: JobId; experience: Partial<Record<JobId, number>>; perfo
 type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
 type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
-  status: OfferStatus; meetAt?: number };
+  status: OfferStatus; group?: number; meetAt?: number };
 type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
   kind: 'JOB_HIRED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL'; verb?: SocialVerb };
@@ -51,37 +51,53 @@ type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt:
 export type LifeState = {
   revision: number;
   careers: Record<Resident, Career>; relationships: Record<Resident, Relationship>; offers: Offer[]; events: LifeEvent[];
-  contacts: Partial<Record<`${Resident}:${SocialVerb}`, number>>;
+  peerRelations?: Partial<Record<Resident, Partial<Record<Resident, Relationship>>>>;
+  contacts: Record<string, number>;
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
   hobbies?: HobbyState;
   socialMemories?: Partial<Record<Resident, SocialMemory[]>>;
 };
-export type LifeContext = { free: Record<Resident, boolean>; near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair?: boolean };
+type PairContext = { near: boolean; atCafe: boolean; helpAvailable: boolean; playerPair: boolean };
+export type LifeContext = { free: Record<string, boolean>; peers: Resident[]; meetingGroup: number | undefined; pair: (actor: Resident, peer: Resident) => PairContext };
 export const CITY_SOCIAL_RANGE = 12;
 const SOCIAL_WAIT = 60_000;
 const PLAYER_INVITE_WAIT = 24 * 60 * 60_000;
 const SHIFT_BREAK = 35_000;
 const LEAVE_MS = 90_000;
 const isDirect = (verb: SocialVerb) => verb === 'greet' || verb === 'disagree';
-export const otherResident = (actor: Resident): Resident => actor === '01' ? '02' : '01';
+const otherResident = (actor: Resident): Resident => actor === '01' ? '02' : '01';
 
 function canAccept(offer: Offer, context: LifeContext) {
   if (!context.free[offer.to]) return false;
-  if (offer.verb === 'invite') return context.free[offer.from];
-  if (offer.verb === 'coffee') return context.near && context.atCafe;
-  if (offer.verb === 'help') return context.near && context.helpAvailable;
+  if (offer.verb === 'invite') return context.free[offer.from] && context.meetingGroup !== undefined;
+  const pair = context.pair(offer.from, offer.to);
+  if (offer.verb === 'coffee') return pair.near && pair.atCafe;
+  if (offer.verb === 'help') return pair.near && pair.helpAvailable;
   return true;
 }
 
+const career = (): Career => ({ experience: { cafe: 0, works: 0 }, performance: { cafe: 0, works: 0 }, readyAt: 0 });
+const relationship = (): Relationship => ({ familiarity: 0, trust: 0, tension: 0 });
+
+export function registerLifeResident(life: LifeState, id: Resident) {
+  life.careers[id] ??= career();
+  life.receipts[id] ??= {};
+}
+
+function bond(life: LifeState, actor: Resident, peer: Resident): Relationship {
+  // Original two-resident saves keep their existing directional scores.
+  if ((actor === '01' || actor === '02') && peer === otherResident(actor)) return life.relationships[actor];
+  const peers = (life.peerRelations ??= {})[actor] ??= {};
+  return peers[peer] ??= relationship();
+}
+
 export function emptyLife(): LifeState {
-  const career = (): Career => ({ experience: { cafe: 0, works: 0 }, performance: { cafe: 0, works: 0 }, readyAt: 0 });
-  const relationship = (): Relationship => ({ familiarity: 0, trust: 0, tension: 0 });
   return { revision: 0, careers: { '01': career(), '02': career() }, relationships: { '01': relationship(), '02': relationship() },
     offers: [], events: [], contacts: {}, receipts: { '01': {}, '02': {} } };
 }
 
-export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id].shift?.endsAt ?? 0) > at;
+export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
 export const activeOuting = (life: LifeState | undefined, id: Resident, at: number) => life?.offers.some(offer =>
   offer.status === 'meeting' && (offer.from === id || offer.to === id) && (offer.meetAt ?? 0) > at) ?? false;
 
@@ -95,7 +111,7 @@ function changeRelationship(life: LifeState, from: Resident, to: Resident, verb:
   };
   const [familiarity, trust, tension] = changes[verb];
   for (const id of [from, to]) {
-    const relationship = life.relationships[id];
+    const relationship = bond(life, id, id === from ? to : from);
     relationship.familiarity = bounded(relationship.familiarity + familiarity);
     relationship.trust = bounded(relationship.trust + (id === to ? trust : Math.trunc(trust / 2)));
     relationship.tension = bounded(relationship.tension + (id === to ? tension : Math.trunc(tension / 2)));
@@ -109,8 +125,8 @@ function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
 
 export function advanceLife(life: LifeState, at: number) {
   let changed = false;
-  for (const id of SHARED_PILOT_RESIDENT_IDS) {
-    const career = life.careers[id];
+  for (const id of Object.keys(life.careers) as Resident[]) {
+    const career = life.careers[id]!;
     const shift = career.shift;
     if (!shift || shift.recorded || at < shift.endsAt) continue;
     shift.recorded = true;
@@ -129,7 +145,7 @@ export function advanceLife(life: LifeState, at: number) {
     const memories = life.socialMemories ??= {};
     for (const resident of [offer.from, offer.to]) {
       const memory: SocialMemory = {
-        offerId: offer.id, peer: otherResident(resident), happenedAt: offer.meetAt, kind: 'outing', place: 'cafe',
+        offerId: offer.id, peer: resident === offer.from ? offer.to : offer.from, happenedAt: offer.meetAt, kind: 'outing', place: 'cafe',
       };
       memories[resident] = [...(memories[resident] ?? []), memory].slice(-16);
     }
@@ -140,18 +156,23 @@ export function advanceLife(life: LifeState, at: number) {
   return changed;
 }
 
-function socialIssue(life: LifeState, actor: Resident, verb: SocialVerb, at: number, context: LifeContext) {
-  const peer = otherResident(actor);
+function contactKey(actor: Resident, peer: Resident, verb: SocialVerb) {
+  return (actor === '01' || actor === '02') && peer === otherResident(actor)
+    ? `${actor}:${verb}` : `${actor}:${peer}:${verb}`;
+}
+
+function socialIssue(life: LifeState, actor: Resident, peer: Resident, verb: SocialVerb, at: number, context: LifeContext) {
+  const pair = context.pair(actor, peer);
   if (!context.free[actor] || (isDirect(verb) && !context.free[peer])) return '居民正在忙，等空下来再互动。';
-  if (verb !== 'invite' && !context.near) return '两位居民需要先到附近。';
-  if (verb === 'coffee' && !context.atCafe) return '到咖啡街可以请对方喝咖啡。';
-  if (verb === 'help' && !context.helpAvailable) return '现场没有可领取的巡查。';
-  if (verb === 'apologize' && life.relationships[actor].tension <= 0) return '目前没有需要道歉的冲突。';
-  if (verb === 'disagree' && life.relationships[actor].familiarity === 0) return '先认识对方，再表达不满。';
-  const last = life.contacts[`${actor}:${verb}`];
+  if (verb !== 'invite' && !pair.near) return '两位居民需要先到附近。';
+  if (verb === 'coffee' && !pair.atCafe) return '到咖啡街可以请对方喝咖啡。';
+  if (verb === 'help' && !pair.helpAvailable) return '现场没有可领取的巡查。';
+  if (verb === 'apologize' && bond(life, actor, peer).tension <= 0) return '目前没有需要道歉的冲突。';
+  if (verb === 'disagree' && bond(life, actor, peer).familiarity === 0) return '先认识对方，再表达不满。';
+  const last = life.contacts[contactKey(actor, peer, verb)];
   if (last !== undefined && at < last + (verb === 'greet' ? 45_000 : 90_000)) return '刚进行过这项互动，请稍后再试。';
-  if (!isDirect(verb) && life.offers.some(offer => offer.status === 'meeting' || (offer.status === 'pending'
-    && (!context.playerPair || (offer.verb === 'invite') === (verb === 'invite'))))) return '请先处理已有的邀请。';
+  if (!isDirect(verb) && life.offers.some(offer => ((offer.from === actor && offer.to === peer) || (offer.from === peer && offer.to === actor))
+    && (offer.status === 'meeting' || (offer.status === 'pending' && (!pair.playerPair || (offer.verb === 'invite') === (verb === 'invite')))))) return '请先处理已有的邀请。';
 }
 
 function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
@@ -164,8 +185,7 @@ function availableWork(life: LifeState, shift: Shift, at: number, input?: Workpl
 }
 
 export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
-  const career = life.careers[actor];
-  const peer = otherResident(actor);
+  const career = life.careers[actor]!;
   const shift = career.shift;
   const work = shift && at >= shift.arrivesAt && at < shift.endsAt;
   const steps = work ? ([0, 1] as const).slice(0, CITY_JOBS[shift.jobId].tasks.length).map(step => ({
@@ -180,29 +200,29 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
     { label: '请假', command: { action: 'takeJobLeave' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt - SHIFT_BREAK ? '已经请假。' : undefined },
     { label: '辞职', command: { action: 'quitJob' }, reason: activeShift(life, actor, at) ? '请先结束当班工作。' : undefined },
   ] : (Object.keys(CITY_JOBS) as JobId[]).map(jobId => ({ label: `应聘${CITY_JOBS[jobId].title}`, command: { action: 'applyJob', jobId } })));
-  const socialActions = verbSchema.options.map(verb => ({ label: CITY_SOCIAL[verb], command: { action: 'socialOffer' as const, verb, target: peer },
-    reason: socialIssue(life, actor, verb, at, context) }));
+  const socialActions = context.peers.filter(peer => peer !== actor).flatMap(peer => verbSchema.options.map(verb => ({ label: CITY_SOCIAL[verb], command: { action: 'socialOffer' as const, verb, target: peer },
+    reason: socialIssue(life, actor, peer, verb, at, context) })));
   return { careerActions, socialActions };
 }
 
 type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
-  help: () => void; meet: () => number; newId: () => string; hobby: (action: HobbyCommand) => void };
+  help: () => void; meet: (peer: Resident, group: number) => number; newId: () => string; hobby: (action: HobbyCommand) => void };
 export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
 
 export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput) {
-  const previous = life.receipts[actor][action.requestId];
+  const receipts = life.receipts[actor] ??= {};
+  const previous = receipts[action.requestId];
   const hash = JSON.stringify(action);
   if (previous) {
     if (previous.hash !== hash) throw new LifeActionError('CONFLICT', '请求编号已用于另一项活动。');
     return previous.receipt;
   }
-  if (Object.keys(life.receipts[actor]).length >= 600) throw new LifeActionError('LIMIT_REACHED', '本地试玩的生活记录已满。');
+  if (Object.keys(receipts).length >= 600) throw new LifeActionError('LIMIT_REACHED', '本地试玩的生活记录已满。');
   const receipt: Receipt = { action: action.action, residentId: actor, acceptedAt: at, mode: 'DEMO', provenance: SHARED_PILOT_PROVENANCE };
-  const career = life.careers[actor];
+  const career = life.careers[actor]!;
   const baseEvent = { residentId: actor, happenedAt: at };
-  const peer = otherResident(actor);
   switch (action.action) {
     case 'setHobby':
     case 'startHobby':
@@ -260,15 +280,17 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       break;
     }
     case 'socialOffer': {
-      if (action.target !== peer) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
-      const issue = socialIssue(life, actor, action.verb, at, context);
-      if (issue) throw new LifeActionError(action.verb !== 'invite' && !context.near ? 'UNREACHABLE' : 'CONFLICT', issue);
-      life.contacts[`${actor}:${action.verb}`] = at;
+      const peer = action.target;
+      if (actor === peer || !context.peers.includes(peer)) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
+      const pair = context.pair(actor, peer);
+      const issue = socialIssue(life, actor, peer, action.verb, at, context);
+      if (issue) throw new LifeActionError(action.verb !== 'invite' && !pair.near ? 'UNREACHABLE' : 'CONFLICT', issue);
+      life.contacts[contactKey(actor, peer, action.verb)] = at;
       if (isDirect(action.verb)) {
         changeRelationship(life, actor, peer, action.verb);
         log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
       } else {
-        const wait = action.verb === 'invite' && context.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
+        const wait = action.verb === 'invite' && pair.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
         const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + wait };
         const firstFinished = life.offers.findIndex(entry => entry.status !== 'pending' && entry.status !== 'meeting');
         if (life.offers.length >= 24 && firstFinished >= 0) life.offers.splice(firstFinished, 1);
@@ -284,38 +306,48 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       receipt.offerId = offer.id;
       if (action.decision === 'decline') { offer.status = 'declined'; break; }
       const verb = offer.verb;
+      const peer = offer.from;
       if (!canAccept(offer, context)) throw new LifeActionError('BUSY', '请等相关居民空闲并到达活动地点。');
       if (verb === 'coffee') effects.coffee();
       if (verb === 'help') effects.help();
-      if (verb === 'invite') { offer.status = 'meeting'; offer.meetAt = effects.meet(); break; }
+      if (verb === 'invite') {
+        const group = context.meetingGroup;
+        if (group === undefined) throw new LifeActionError('BUSY', '咖啡街的会面位置都在使用，请稍后回应。');
+        offer.status = 'meeting';
+        offer.group = group;
+        offer.meetAt = effects.meet(peer, group);
+        break;
+      }
       offer.status = 'accepted';
       changeRelationship(life, peer, actor, verb);
       log(life, { ...baseEvent, target: peer, verb, kind: 'SOCIAL_ACCEPTED', text: `${actor} 号接受了 ${peer} 号的「${CITY_SOCIAL[verb]}」。` });
       break;
     }
   }
-  life.receipts[actor][action.requestId] = { hash, receipt };
+  receipts[action.requestId] = { hash, receipt };
   return receipt;
 }
 
 export function lifeProjection(life: LifeState, at: number) {
   const career = (id: Resident) => {
-    const { jobId, readyAt, shift, experience, performance } = life.careers[id];
+    const { jobId, readyAt, shift, experience, performance } = life.careers[id]!;
     const xp = jobId ? experience[jobId] ?? 0 : 0;
     return { jobId, readyAt, experience: xp, completedTasks: jobId ? performance[jobId] ?? 0 : 0, rank: jobId ? ranked(xp) : undefined,
       shift: shift && { jobId: shift.jobId, arrivesAt: shift.arrivesAt, endsAt: shift.endsAt,
         tasksDone: shift.nextStep + (shift.tasksDone?.length ?? 0),
         stage: at < shift.arrivesAt ? 'travelling' as const : at < shift.endsAt ? 'working' as const : 'completed' as const } };
   };
-  const outing = life.offers.find(offer => offer.status === 'meeting' && offer.meetAt !== undefined);
-  return { careers: { '01': career('01'), '02': career('02') }, events: life.events, workplaces: workplaceView(life.workplaces, at),
+  const outings = life.offers.filter(offer => offer.status === 'meeting' && offer.meetAt !== undefined)
+    .map(offer => ({ participants: [offer.from, offer.to], arriveTogetherAt: offer.meetAt! - 6000, endsAt: offer.meetAt! }));
+  return { careers: Object.fromEntries((Object.keys(life.careers) as Resident[]).map(id => [id, career(id)])) as Record<Resident, ReturnType<typeof career>>, events: life.events, workplaces: workplaceView(life.workplaces, at),
     hobbies: hobbyProjection(life.hobbies),
-    outing: outing && { participants: [outing.from, outing.to], arriveTogetherAt: outing.meetAt! - 6000, endsAt: outing.meetAt! } };
+    outings, outing: outings[0] };
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
-  return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor].experience, relationship: life.relationships[actor],
-    hobby: ownHobby(life.hobbies, actor, at, context.free[actor]),
+  return { ...lifeOptions(life, actor, at, context, input), experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
+    relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
+    hobby: ownHobby(life.hobbies, actor, at, Boolean(context.free[actor])),
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };

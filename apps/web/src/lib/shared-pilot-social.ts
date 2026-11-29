@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SHARED_PILOT_LINES, SHARED_PILOT_MAX_TURNS, type SharedPilotResidentId, type SharedPilotSocialRequest } from '@agent-republic/domain';
-import { CAFE_BENCH_FRONT, CAFE_COUNTER, type CityPoint } from './cafe-geometry';
+import { CAFE_BENCH_FRONT, CAFE_COUNTER, CAFE_SIDEWALK_PAIRS, type CityPoint } from './cafe-geometry';
 import { safePilotSpeech, type FirstExploration } from './shared-pilot-exploration';
 import type { PlayerNoteRecord } from './shared-pilot-notes';
 import type { TheatreTrial } from './theatre-trial';
@@ -16,7 +16,7 @@ type SurveyIntent = NonNullable<Speech['surveyIntent']>;
 export type SocialLine = { residentId: Resident; text: string; happenedAt: number;
   line?: Line; source?: 'agent' | 'rules'; surveyIntent?: SurveyIntent };
 export type SharedMeeting = {
-  id: string; inviter: Resident; invitee: Resident; venue: 'cafe'; status: Phase;
+  id: string; inviter: '01' | '02'; invitee: '01' | '02'; venue: 'cafe'; status: Phase;
   createdAt: number; deadlineAt: number; acceptedAt?: number; startedAt?: number; endedAt?: number;
   nextTurnAt: number; lines: SocialLine[];
 };
@@ -50,7 +50,10 @@ export function emptySocialState(): SocialState {
   return { revision: 0, meeting: null, events: [], memories: { '01': [], '02': [] }, encounters: { '01': 0, '02': 0 }, requests: { '01': {}, '02': {} } };
 }
 
-export function meetingPoint(id: Resident): CityPoint {
+export const CAFE_MEETING_GROUPS = 1 + CAFE_SIDEWALK_PAIRS.length;
+export function meetingPoint(id: Resident, group = 0): CityPoint {
+  const sidewalk = CAFE_SIDEWALK_PAIRS[group - 1];
+  if (sidewalk) return sidewalk[id === '01' ? 0 : 1];
   // Both anchors lie on the existing surveyed counter-to-bench-front segment.
   const ratio = id === '01' ? .24 : .70;
   return CAFE_COUNTER.map((value, index) => value + (CAFE_BENCH_FRONT[index]! - value) * ratio) as CityPoint;
@@ -133,7 +136,7 @@ export function advanceSocial(state: SocialState, at: number, residents: SocialR
   return false;
 }
 
-export function performSocial(state: SocialState, actor: Resident, request: SharedPilotSocialRequest, at: number, residents: SocialResident[], source: 'agent' | 'rules' = 'agent'): SocialReceipt {
+export function performSocial(state: SocialState, actor: SharedMeeting['inviter'], request: SharedPilotSocialRequest, at: number, residents: SocialResident[], source: 'agent' | 'rules' = 'agent'): SocialReceipt {
   const fingerprint = JSON.stringify(request);
   const existing = state.requests[actor][request.requestId];
   if (existing) {

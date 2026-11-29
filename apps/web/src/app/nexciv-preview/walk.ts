@@ -40,7 +40,7 @@ export type District = 'east' | 'west' | 'shore' | 'research' | 'residential';
 export type View = 'overview' | 'follow' | District;
 export type DistrictStatus = 'idle' | 'loading' | 'ready' | 'unavailable';
 export type AgentId = ResidentId;
-export type FollowId = AgentId | '02';
+export type FollowId = AgentId | SharedResident;
 export type WalkLandmarkId = 'registry' | 'works' | 'center' | 'governance' | 'market' | 'forum' | 'west-pool';
 type PersonId = typeof WORKS_MANAGER.id | typeof CAFE_VENDOR.id | typeof PIER_ANGLER.id;
 type ActorId = FollowId | PersonId;
@@ -52,8 +52,7 @@ export type AgentStatus = Activity | 'loading' | 'unavailable';
 export type AgentReport = { status: AgentStatus; progress: number; from?: Place; destination?: Place };
 type RouteData = Connection & { target: RoutePoint };
 type Patrol = ReturnType<typeof createAgentPatrol>;
-const SHARED_RESIDENTS = ['01', '02'] as const;
-type SharedResident = (typeof SHARED_RESIDENTS)[number];
+type SharedResident = SharedPilotView['residents'][number]['residentId'];
 type HobbyActivity = SharedPilotView['life']['hobbies']['activities'][number];
 type ActiveAgent = {
   asset: GLTF;
@@ -579,20 +578,20 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   const markerMaterial = callbacks.onSelect && !sharedMode ? createResidentMarkerMaterial() : undefined;
   const sharedMarkerMaterials: THREE.SpriteMaterial[] = [];
   const residentMarkers = new Map<ActorId, THREE.Sprite>();
-  if (callbacks.onSelect) {
-    for (const id of SELECTABLE_ACTORS) {
-      if (sharedMode ? id === '03' : id === CAFE_VENDOR.id || id === PIER_ANGLER.id) continue;
-      const label = id === WORKS_MANAGER.id ? '工' : id === CAFE_VENDOR.id ? '咖' : id === PIER_ANGLER.id ? '钓' : id;
-      const material = sharedMode ? createResidentMarkerMaterial(label, id === '02' ? '#79bab7' : '#f0b90b') : markerMaterial;
-      if (!material) continue;
-      if (sharedMode) sharedMarkerMaterials.push(material);
-      const marker = new THREE.Sprite(material);
-      if (sharedMode) marker.renderOrder = 100;
-      marker.visible = false;
-      scene.add(marker);
-      residentMarkers.set(id, marker);
-    }
+  function addMarker(id: ActorId) {
+    if (!callbacks.onSelect || residentMarkers.has(id)) return;
+    if (sharedMode ? id === '03' : id === CAFE_VENDOR.id || id === PIER_ANGLER.id) return;
+    const label = id === WORKS_MANAGER.id ? '工' : id === CAFE_VENDOR.id ? '咖' : id === PIER_ANGLER.id ? '钓' : id;
+    const material = sharedMode ? createResidentMarkerMaterial(label, id === '02' ? '#79bab7' : '#f0b90b') : markerMaterial;
+    if (!material) return;
+    if (sharedMode) sharedMarkerMaterials.push(material);
+    const marker = new THREE.Sprite(material);
+    if (sharedMode) marker.renderOrder = 100;
+    marker.visible = false;
+    scene.add(marker);
+    residentMarkers.set(id, marker);
   }
+  SELECTABLE_ACTORS.forEach(addMarker);
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const blockingGeometries: THREE.Mesh[] = [];
@@ -774,11 +773,11 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     if (id === CAFE_VENDOR.id) return cafeVendor;
     if (id === PIER_ANGLER.id) return sharedMode ? pierRegular : undefined;
     if (id === WORKS_MANAGER.id) return cityObservation?.lightingPilot?.worker ? undefined : siteHost;
-    if (sharedMode) return id === '01' || id === '02' ? sharedActors.get(id) : undefined;
+    if (sharedMode) return id !== '03' ? sharedActors.get(id) : undefined;
     const assignedWorker = cityObservation?.lightingPilot?.worker;
     if (id === '02') return cafeMode || assignedWorker ? siteHost : marketGuest;
     if (id === '03' && cafeMode) return pierRegular;
-    return agents.get(id);
+    return id === '01' || id === '03' ? agents.get(id) : undefined;
   }
 
   function followedPatrol() {
@@ -1271,11 +1270,9 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       const facing = walking && currentOrder?.readyAt != null && serverTime > currentOrder.readyAt ? coworker : counter;
       cafeVendor.patrol.observe(reduced ? 0 : poseDt, vendorPosition, facing, walking);
     }
-    for (const id of SHARED_RESIDENTS) {
-      const actor = sharedActors.get(id);
-      const patrol = actor?.patrol;
+    for (const [id, { patrol }] of sharedActors) {
       const resident = projection?.residents.find(({ residentId }) => residentId === id);
-      if (patrol) patrol.root.visible = Boolean(resident);
+      patrol.root.visible = Boolean(resident);
       if (!resident) continue;
       const move = resident.movement;
       if (move) for (const region of move.regions) {
@@ -1283,7 +1280,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         sharedRegions.add(region);
         loadRouteRegions([region]);
       }
-      if (!patrol) continue;
       const hobby = hobbies && latestResidentActivity(hobbies, id);
       if (hobby && hobby.arrivesAt != null && hobby.endsAt != null && serverTime >= hobby.arrivesAt && serverTime < hobby.endsAt) {
         const run = hobbyRunAt(hobby, serverTime);
@@ -1304,7 +1300,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }
       if (move && move.status === 'walking' && move.metres > 0) {
         const timing = cityWalkTiming(move, serverTime);
-        const audience = projection?.theatre.residents[id];
+        const audience = id === '01' || id === '02' ? projection?.theatre.residents[id] : undefined;
         const show = projection?.theatre.booking;
         if (move.destination.place === 'forum' && audience?.status === 'seated' && audience.position && show && serverTime < show.closesAt) {
           patrol.observe(poseDt, observedPosition.set(...audience.position), observedFacing.set(...THEATRE_STAGE), false, undefined, true);
@@ -1360,7 +1356,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           patrol.observe(poseDt, observedPosition, fishingSpot);
           continue;
         }
-        const shift = projection?.life.careers[id].shift;
+        const shift = projection?.life.careers[id]?.shift;
         if (shift && serverTime >= shift.arrivesAt && serverTime < shift.endsAt) {
           const face = shift.jobId === 'cafe' ? counter : shift.jobId === 'works' ? observedFacing.set(...WORKS_MANAGER_POSITION)
             : observedFacing.set(x + 2, y, z + 0.7);
@@ -1368,11 +1364,12 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
           patrol.observe(poseDt, observedPosition, face, false, gesture);
           continue;
         }
-        const outing = projection?.life.outing;
+        const outing = projection?.life.outings.find(entry => entry.participants.includes(id));
         const localSocial = projection?.life.events.filter(event => event.target && (event.residentId === id || event.target === id) &&
           serverTime >= event.happenedAt && serverTime - event.happenedAt < 3100).at(-1);
         if ((outing && serverTime >= outing.arriveTogetherAt && serverTime < outing.endsAt) || localSocial) {
-          const peer = projection?.residents.find(candidate => candidate.residentId !== id);
+          const peerId = outing?.participants.find(person => person !== id) ?? (localSocial?.residentId === id ? localSocial.target : localSocial?.residentId);
+          const peer = projection?.residents.find(candidate => candidate.residentId === peerId);
           if (peer && Math.hypot(peer.position[0] - x, peer.position[2] - z) <= CITY_SOCIAL_RANGE) {
             patrol.observe(poseDt, observedPosition, observedFacing.set(...peer.position), false,
               localSocial?.verb === 'greet' ? 'wave' : localSocial?.verb === 'apologize' ? 'nod' : 'talk');
@@ -1401,8 +1398,9 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         const meeting = projection?.social?.meeting;
         const task = projection?.survey?.task;
         const surveying = task?.status === 'surveying' && projection?.survey.arrived.includes(id);
-        const inspecting = surveying && task?.inspections[id].startedAt !== undefined && !task.inspections[id].finding;
-        const peer = meeting?.status === 'talking' || meeting?.status === 'completed' ? projection?.residents.find(({ residentId, position, movement }) => residentId !== id && movement?.status !== 'walking' && Math.hypot(position[0]-x, position[2]-z) < 3) : undefined;
+        const inspecting = surveying && task?.inspections[id]?.startedAt !== undefined && !task.inspections[id]?.finding;
+        const meetingPeer = id === meeting?.inviter ? meeting.invitee : id === meeting?.invitee ? meeting.inviter : undefined;
+        const peer = meeting?.status === 'talking' || meeting?.status === 'completed' ? projection?.residents.find(({ residentId, position, movement }) => residentId === meetingPeer && movement?.status !== 'walking' && Math.hypot(position[0]-x, position[2]-z) < 3) : undefined;
         if (surveying) observedFacing.set(x + (id === '01' ? 0.3 : -0.4), y, z + 1.6);
         else if (peer) observedFacing.set(...peer.position);
         else observedFacing.set(previous ? 2 * x - previous[0] : x, y, previous ? 2 * z - previous[2] : z - 1);
@@ -1717,9 +1715,12 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         aim.z = THREE.MathUtils.lerp(aim.z, guest.z, greetingFraming * 0.5);
       }
       const sharedPhase = sharedSnapshot?.social?.meeting?.status;
-      const surveyPair = sharedMode && (sharedSnapshot?.survey?.task?.status === 'surveying' || sharedSnapshot?.survey?.task?.status === 'completed') && sharedSnapshot.survey.arrived.length === 2;
-      const sharedPeer = sharedMode && (surveyPair || sharedPhase === 'talking' || sharedPhase === 'completed') && followed !== WORKS_MANAGER.id
-        ? selectableActor(followed === '01' ? '02' : '01')?.patrol.root : undefined;
+      const legacyFollow = followed === '01' || followed === '02';
+      const surveyPair = sharedMode && legacyFollow && (sharedSnapshot?.survey?.task?.status === 'surveying' || sharedSnapshot?.survey?.task?.status === 'completed') && sharedSnapshot.survey.arrived.length === 2;
+      const currentOuting = sharedSnapshot?.life.outings.find(entry => entry.participants.some(id => id === followed));
+      const outingPeer = currentOuting?.participants.find(id => id !== followed);
+      const peerId = outingPeer ?? (legacyFollow && (surveyPair || sharedPhase === 'talking' || sharedPhase === 'completed') ? followed === '01' ? '02' : '01' : undefined);
+      const sharedPeer = sharedMode && peerId ? selectableActor(peerId)?.patrol.root : undefined;
       const sharedPair = Boolean(sharedPeer?.visible && sharedPeer.position.distanceTo(feet) < (surveyPair ? 9 : 3));
       if (sharedPair && sharedPeer) {
         aim.x = (feet.x + sharedPeer.position.x) / 2;
@@ -2024,7 +2025,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         }
       }
     }
-    for (const id of SELECTABLE_ACTORS) {
+    for (const id of sharedMode ? residentMarkers.keys() : SELECTABLE_ACTORS) {
       const actor = selectableActor(id);
       const marker = residentMarkers.get(id);
       const hits = marker?.visible ? raycaster.intersectObject(marker, false) : [];
@@ -2617,7 +2618,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         if (mode === 'follow' && followed !== owner) setView('overview');
       }
       if (!sharedMode || !snapshot) return;
-      for (const id of SHARED_RESIDENTS) {
+      for (const { residentId: id } of snapshot.residents) {
+        addMarker(id);
         const avatar = snapshot.profiles.find((profile) => profile.residentId === id)?.avatar;
         void loadSharedActor(id, SHARED_AVATARS[avatar ?? (id === '01' ? 'citizen' : 'builder')].asset);
       }

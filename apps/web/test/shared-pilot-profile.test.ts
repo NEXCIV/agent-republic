@@ -49,7 +49,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('allocates free local seat
 
     const other = await change({ ...first, name: '小满', avatar: 'technician' });
     expect(other.status).toBe(201);
-    expect((await change(first)).status).toBe(409);
+    expect((await change(first, cookie)).status).toBe(409);
     const otherCookie = other.headers.get('set-cookie')!.split(';')[0]!;
     expect((await city()).ownResidentId).toBeNull();
     expect((await city(cookie, '?residentId=02')).ownResidentId).toBe('01');
@@ -83,7 +83,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('allocates free local seat
   }
 });
 
-it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('allocates only unreserved seats and rejects simultaneous overbooking', async () => {
+it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('allocates different residents to concurrent accounts and preserves the reserved seat', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'nexciv-open-seat-'));
   const url = 'http://127.0.0.1:3142/api/nexciv-preview/shared?profile=1';
   const host = new URL(url).host;
@@ -100,9 +100,9 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('allocates only unreserved
     vi.stubEnv('NEXCIV_SHARED_AGENT_02_KEY', '');
     vi.stubEnv('NEXCIV_SHARED_AGENT_KEY', '');
     const results = await Promise.all([claim('Lake'), claim('Reed')]);
-    expect(results.map((result) => result.status).sort()).toEqual([201, 409]);
-    const created = results.find((result) => result.status === 201)!;
-    expect(await created.json()).toMatchObject({ profile: { residentId: '02', avatar: 'researcher' } });
+    expect(results.map(result => result.status)).toEqual([201, 201]);
+    const claims = await Promise.all(results.map(result => result.json()));
+    expect(claims.map(view => view.profile.residentId).sort()).toEqual(['02', 'P3']);
     vi.stubEnv('NODE_ENV', 'production');
     expect((await claim('Third')).status).toBe(404);
   } finally {

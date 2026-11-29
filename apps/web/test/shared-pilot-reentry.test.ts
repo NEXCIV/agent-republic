@@ -39,7 +39,7 @@ function city() {
     globalPilot.nexcivSharedPilot = undefined;
   };
   return {
-    change, get, agent, restart,
+    change, get, agent, restart, file: join(directory, 'city.sqlite'),
     advanceTo(time: number) { now = time; },
     tick() { globalPilot.nexcivSharedPilot?.runtime.tick(); },
     async claim(name: string, avatar: string) {
@@ -86,7 +86,6 @@ sqliteTest('reopens the same resident with a private recovery code and revokes o
     const second = await test.claim('小满', 'builder');
     expect(first.recoveryCode).not.toBe(second.recoveryCode);
     expect((await test.change({ action: 'claim', name: '重复角色', avatar: 'citizen' }, first.cookie)).status).toBe(409);
-    expect((await test.change({ action: 'claim', name: '第三名玩家', avatar: 'citizen' })).status).toBe(409);
     expect((await test.change({ action: 'restore', recoveryCode: second.recoveryCode }, first.cookie)).status).toBe(409);
     expect((await test.get(first.cookie, accountEndpoint)).profile).toEqual(first.profile);
     expect((await test.get(second.cookie, accountEndpoint)).profile).toEqual(second.profile);
@@ -280,4 +279,115 @@ sqliteTest('keeps a day-long invitation in the inbox when shorter interactions f
   } finally {
     test.close();
   }
+});
+
+sqliteTest('lets three accounts choose their own peers, work independently and keep separate memories after restart', async () => {
+  const test = city();
+  try {
+    const a = await test.claim('小岚', 'citizen');
+    const b = await test.claim('小满', 'builder');
+    const c = await test.claim('小秋', 'researcher');
+    const cid = c.profile.residentId;
+    expect(new Set([a.profile.residentId, b.profile.residentId, cid]).size).toBe(3);
+    const send = (cookie: string, body: object) => test.change({ requestId: randomUUID(), ...body }, cookie);
+    const invite = (cookie: string, target: string) => send(cookie, { action: 'socialOffer', verb: 'invite', target });
+    expect((await invite(c.cookie, cid)).ok).toBe(false);
+    expect((await invite(a.cookie, 'P29')).ok).toBe(false);
+    const { key } = await (await test.change({ action: 'issue' }, a.cookie)).json();
+    const observed = await (await test.agent(key)).json();
+    expect(observed.nearby).toContainEqual(expect.objectContaining({ id: 'resident.' + cid, name: '小秋' }));
+    const targets = model.modelChoices(observed).filter(option => option.command?.action === 'socialOffer' && option.command.verb === 'invite');
+    expect(targets.map(option => option.id).sort()).toEqual(['life:socialOffer:invite:02', 'life:socialOffer:invite:' + cid]);
+    const first = await invite(a.cookie, '02');
+    expect(first.ok).toBe(true);
+    const { offerId } = await first.json();
+    const reply = { action: 'socialReply', offerId, decision: 'accept' };
+    expect((await send(c.cookie, reply)).ok).toBe(false);
+    expect(JSON.stringify(await test.get(c.cookie))).not.toContain(offerId);
+    const second = await invite(c.cookie, '02');
+    expect(second.ok).toBe(true);
+    const other = await second.json();
+    const { key: bKey } = await (await test.change({ action: 'issue' }, b.cookie)).json();
+    const replies = model.modelChoices(await (await test.agent(bKey)).json()).map(option => option.id);
+    expect(replies).toEqual(expect.arrayContaining(['life:reply:' + offerId + ':accept', 'life:reply:' + other.offerId + ':decline', 'wait']));
+    expect((await send(b.cookie, reply)).ok).toBe(true);
+    expect((await send(c.cookie, { action: 'applyJob', jobId: 'market' })).ok).toBe(true);
+    expect((await send(c.cookie, { action: 'startShift' })).ok).toBe(true);
+    const world = await test.get(c.cookie);
+    expect(world.life.careers[cid].shift.jobId).toBe('market');
+    expect(world.residents).toHaveLength(3);
+    expect((await test.get(b.cookie)).ownLife.inbox).toContainEqual(expect.objectContaining({ id: other.offerId, canAccept: false }));
+    test.advanceTo(Math.max(world.life.outing.endsAt, world.life.careers[cid].shift.endsAt));
+    test.restart();
+    const after = await test.get(c.cookie);
+    expect(after.ownLife.socialMemories).toEqual([]);
+    expect(after.ownLife.experience.market).toBe(1);
+    expect((await test.get(b.cookie)).ownLife.relationships[cid].familiarity).toBe(0);
+    const receive = await send(b.cookie, { ...reply, offerId: other.offerId });
+    expect(receive.ok).toBe(true);
+    test.advanceTo((await test.get()).life.outing.endsAt);
+    expect((await test.get(c.cookie)).ownLife.socialMemories[0].peer).toBe('02');
+    expect((await test.get(b.cookie)).ownLife.socialMemories.map((m: { peer: string }) => m.peer)).toEqual(['01', cid]);
+    expect((await test.get(a.cookie)).ownLife.socialMemories).toHaveLength(1);
+  } finally { test.close(); }
+});
+
+sqliteTest('migrates a two-resident v13 city and preserves its pending private invitation and sessions', async () => {
+  const test = city();
+  try {
+    const a = await test.claim('阿禾', 'citizen');
+    const b = await test.claim('小榆', 'builder');
+    const sent = await test.change({ action: 'socialOffer', verb: 'invite', target: '02', requestId: randomUUID() }, a.cookie);
+    const { offerId } = await sent.json();
+    test.restart();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(test.file);
+    try {
+      db.exec(`PRAGMA foreign_keys=OFF;
+        BEGIN;
+        CREATE TABLE v13_residents (id TEXT PRIMARY KEY CHECK(id IN ('01','02')), place TEXT NOT NULL);
+        INSERT INTO v13_residents SELECT * FROM shared_pilot_residents;
+        DROP TABLE shared_pilot_residents;
+        ALTER TABLE v13_residents RENAME TO shared_pilot_residents;
+        PRAGMA user_version=13;
+        COMMIT;`);
+    } finally { db.close(); }
+    const c = await test.claim('小秋', 'researcher');
+    expect(c.profile.residentId).toBe('P3');
+    expect((await test.get(a.cookie)).ownLife.outbox[0].id).toBe(offerId);
+    expect((await test.get(b.cookie)).ownLife.inbox[0].id).toBe(offerId);
+    expect((await test.get(c.cookie)).ownLife.inbox).toEqual([]);
+  } finally { test.close(); }
+});
+
+sqliteTest('allocates unique residents through the last available slot and leaves a full city intact', async () => {
+  const test = city();
+  try {
+    for (let i = 1; i <= 30; i++) {
+      const player = await test.claim('居民' + i, 'citizen');
+      expect(player.profile.residentId).toBe(i < 3 ? '0' + i : 'P' + i);
+    }
+    expect((await test.change({ action: 'claim', name: '新居民', avatar: 'citizen' })).status).toBe(409);
+    const view = await test.get();
+    expect(view.profiles).toHaveLength(30);
+    expect(view.residents).toHaveLength(30);
+    expect(new Set(view.residents.map((r: { position: number[] }) => r.position.join(','))).size).toBe(30);
+  } finally { test.close(); }
+});
+
+sqliteTest('gives simultaneously meeting pairs different positions on the café sidewalk', async () => {
+  const test = city();
+  try {
+    const players = await Promise.all(['甲甲', '乙乙', '丙丙', '丁丁'].map(name => test.claim(name, 'citizen')));
+    for (const [a, b] of [[players[0]!, players[1]!], [players[2]!, players[3]!]] as const) {
+      const sent = await test.change({ action: 'socialOffer', verb: 'invite', target: b.profile.residentId, requestId: randomUUID() }, a.cookie);
+      const { offerId } = await sent.json();
+      expect((await test.change({ action: 'socialReply', decision: 'accept', offerId, requestId: randomUUID() }, b.cookie)).status).toBe(200);
+    }
+    const view = await test.get();
+    expect(view.life.outings).toHaveLength(2);
+    test.advanceTo(Math.max(...view.life.outings.map((outing: { endsAt: number }) => outing.endsAt)));
+    const arrivals = await test.get();
+    expect(new Set(arrivals.residents.map((r: { position: number[] }) => r.position.join(','))).size).toBe(4);
+  } finally { test.close(); }
 });

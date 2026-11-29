@@ -328,9 +328,9 @@ export function WalkPreview({ cafeMode = false, requestedActivity, connectOnOpen
   const visitVenue = selection?.kind === 'person' ? 'works'
     : selection?.kind === 'building' && (selection.id === 'works' || selection.id === 'governance') ? selection.id : null;
   const watchingTheatre = cafeMode && view === 'west' && Boolean(theatre?.booking);
-  const theatreResident = cafeFollow !== '02' ? theatre?.residents[cafeFollow] : undefined;
+  const theatreResident = cafeFollow === '01' || cafeFollow === '03' ? theatre?.residents[cafeFollow] : undefined;
   const followingAttendee = Boolean(theatreResident?.walk?.requestId && theatreResident.walk.requestId === cityWalk?.requestId);
-  const agent = reports[selected];
+  const agent = reports[selected] ?? STARTING;
   const cityLabel = cityWalk && (cityMoving ? `前往 ${cityWalk.name}`
     : movementActivity?.kind === 'survey' ? '已返回 议事公告栏' : `已到达 ${cityWalk.name}`);
   const cafeTitle = watchingTheatre && theatre ? THEATRE_STATUS[theatre.phase]
