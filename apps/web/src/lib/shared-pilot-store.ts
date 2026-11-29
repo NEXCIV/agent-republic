@@ -12,7 +12,7 @@ import { CITY_MAP, dockArrivalPoint, planCityWalk, residentialArrivalPoint, shar
 import { advanceSocial, emptySocialState, CAFE_MEETING_GROUPS, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
 import { SHARED_AVATARS, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
-  latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileView } from './shared-pilot-profiles';
+  latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileDraft, type SharedPilotProfileView } from './shared-pilot-profiles';
 import { CAFE_ORDERS_TABLE, coffeeQueuePoint, cafePose, coffeeCanSip, coffeeTaskAvailable, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVEY_OBSERVATION_MS, WORKS_CHECKS, WORKS_GOALS_TABLE,
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
@@ -34,7 +34,7 @@ import { deliveryOpen } from './shared-pilot-supply';
 import { marketDemand, marketOccupied } from './shared-pilot-market';
 import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
-  selectInterest, updateHobby, type Hobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
+  selectInterest, selectSocialStyle, updateHobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
@@ -519,7 +519,7 @@ export class SharedPilotStore {
     });
   }
 
-  claim(details: Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby }, profileResidents: readonly SharedPilotResidentId[], currentSession: string) {
+  claim(details: SharedPilotProfileDraft, profileResidents: readonly SharedPilotResidentId[], currentSession: string) {
     return this.transaction((at) => {
       if (this.browserProfile(currentSession, at)) {
         throw new SharedPilotError('CONFLICT', '当前账号已经有一个居民。');
@@ -541,6 +541,7 @@ export class SharedPilotStore {
       const life = social.life ??= emptyLife();
       registerLifeResident(life, residentId, at);
       if (details.hobby) selectInterest(life.hobbies ??= emptyHobbies(), residentId, details.hobby, true);
+      if (details.socialStyle) selectSocialStyle(life.hobbies ??= emptyHobbies(), residentId, details.socialStyle);
       if (isLegacyResident(residentId)) life.relationships[residentId] = { familiarity: 0, trust: 0, tension: 0 };
       if (life.socialMemories) delete life.socialMemories[residentId];
       for (const offer of life.offers) {
@@ -1499,7 +1500,7 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const survey = this.readSurvey();
       const request = parsed.data;
-      if ((request.action === 'setRoutine' || request.action === 'setStallAuto') && !profileResidents) {
+      if ((request.action === 'setRoutine' || request.action === 'setStallAuto' || request.action === 'setSocialStyle') && !profileResidents) {
         throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主安排。');
       }
       if (this.findReceipt(actor, request.requestId) || social.requests[actor]?.[request.requestId] || survey.requests[actor]?.[request.requestId]) {

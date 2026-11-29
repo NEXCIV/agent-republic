@@ -1,4 +1,5 @@
 import type { SharedPilotResidentId } from '@agent-republic/domain';
+import type { Hobby } from './shared-pilot-hobbies';
 
 export const SHARED_AVATARS = {
   citizen: { label: '城市居民（男）', asset: 'agent-01.glb', portrait: '/nexciv-walk/portraits/agent-01-front.webp' },
@@ -17,6 +18,13 @@ export function isSharedPilotAvatar(value: unknown): value is SharedPilotAvatar 
 }
 
 export type SharedPilotProfile = { residentId: SharedPilotResidentId; name: string; avatar: SharedPilotAvatar };
+export const HOBBY_SOCIAL_STYLES = { flexible: '随情况安排', solo: '偏爱独处', social: '喜欢结伴' } as const;
+export type HobbySocialStyle = keyof typeof HOBBY_SOCIAL_STYLES;
+export function isHobbySocialStyle(value: unknown): value is HobbySocialStyle {
+  return typeof value === 'string' && Object.hasOwn(HOBBY_SOCIAL_STYLES, value);
+}
+
+export type SharedPilotProfileDraft = Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby; socialStyle?: HobbySocialStyle };
 export type SharedPilotProfileView = { profile: SharedPilotProfile | null; hasKey: boolean; hasRecovery?: boolean };
 
 export function latestResidentActivity<T extends { residentId: SharedPilotResidentId }>(entries: readonly T[], id: SharedPilotResidentId) {

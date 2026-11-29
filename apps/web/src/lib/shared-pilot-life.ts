@@ -2,7 +2,7 @@ import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveReque
 import { z } from 'zod';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { CITY_PLACES } from './city-movement';
-import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
+import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, selectSocialStyle, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';
 import { foodReserve, foodStock, MARKET_ITEMS, migrateFoodStock, receiveFoodDelivery, recordWork, takeFood, workplaceView, workTaskId, workTaskSchema, workTasks, type MarketFood, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
@@ -16,6 +16,7 @@ import { chooseLeaseRenewal, HOME_REST_ENERGY, HOME_REST_MS, HOMES, housingActio
 import { breakfastActions, BREAKFAST_LABEL, BREAKFAST_UNIT_COST, closeStall, preferStall, publicStall,
   stallActive, stallView, type ActiveStall, type BreakfastMarket } from './shared-pilot-breakfast';
 import { COVER_WAIT_MS, coverAssigned, stallBusyUntil, stallCoverActions, stallCoverView } from './shared-pilot-stall-cover';
+import { isHobbySocialStyle, type HobbySocialStyle } from './shared-pilot-profiles';
 import { OUTINGS } from './shared-pilot-hobby-routes';
 
 export const STARTER_TICKETS = 12;
@@ -53,6 +54,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('socialOffer'), requestId, verb: verbSchema, target: targetSchema }).strict(),
   z.object({ action: z.literal('socialReply'), requestId, offerId: z.string().uuid(), decision: z.enum(['accept', 'decline']) }).strict(),
   peerTalkSchema,
+  z.object({ action: z.literal('setSocialStyle'), requestId, socialStyle: z.custom<HobbySocialStyle>(isHobbySocialStyle) }).strict(),
   ...hobbyActions,
   ...hobbyMeetupActions,
   ...marketActions,
@@ -440,6 +442,9 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
   const career = life.careers[actor]!;
   const baseEvent = { residentId: actor, happenedAt: at };
   switch (action.action) {
+    case 'setSocialStyle':
+      selectSocialStyle(life.hobbies ??= emptyHobbies(), actor, action.socialStyle);
+      break;
     case 'setStallAuto': {
       const auto = ((life.breakfast ??= {}).auto ??= {});
       if (action.enabled) auto[actor] = true;
@@ -868,6 +873,24 @@ function ownStall(life: LifeState, actor: Resident, at: number, context: LifeCon
 }
 
 type NextActivity = { label: string; reason?: string; command?: LifeIntent };
+
+function autonomousInterest(hobby: ReturnType<typeof ownHobby>, meetups: ReturnType<typeof ownMeetups>, at: number, allowGuide: boolean): NextActivity | undefined {
+  const preferred = meetups.options.find(option => option.preferred);
+  const style = hobby.socialStyle;
+  if (preferred && (preferred.command.action !== 'inviteHobby' || style === 'flexible')) return preferred;
+  if (meetups.pending || hobby.busy) return;
+  if (style === 'social' && hobby.auto) {
+    const invitation = meetups.options.find(option => option.command.action === 'inviteHobby');
+    if (invitation) return { ...invitation, reason: '喜欢结伴 · ' + invitation.reason };
+  }
+  const command = chooseAutonomousHobby(hobby, at, allowGuide && style === 'flexible');
+  if (!command) return;
+  const option = hobby.options.find(choice => choice.command === command)!;
+  const reason = style === 'solo' ? '偏爱独处，想自己安排这次活动'
+    : style === 'social' ? '暂时约不到合适的同伴，先独自活动' : '有空推进自己的兴趣目标';
+  return { label: option.label, command, reason };
+}
+
 function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free: boolean, options: ReturnType<typeof lifeOptions>,
   hobby: ReturnType<typeof ownHobby>, meetups: ReturnType<typeof ownMeetups>, market: ReturnType<typeof ownMarket>,
   marketDistance: number, delivery: ReturnType<typeof ownDelivery>, housing: ReturnType<typeof ownHousing>, homeDistance: number,
@@ -950,7 +973,7 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     const reason = market.affordableFoods.length ? '精力偏低，休息后再出发' : '生活券不足，先休息恢复精力';
     return { label: '休息一会儿', reason, command: { action: 'restHere' } };
   }
-  if (meetup) return meetup;
+  if (meetup && (meetup.command.action !== 'inviteHobby' || hobby.socialStyle === 'flexible')) return meetup;
   if (meetups.pending) return { label: '等待约定时间或对方回应' };
   if (stall.coverage.accept && stall.coverage.recommended) {
     return { label: '接下早餐摊代班', reason: '有空到场，工钱与路程和时长相称', command: stall.coverage.accept };
@@ -975,9 +998,7 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     return { label: '应聘' + CITY_JOBS[jobId].title, reason: hobby.preference === 'photo' ? '巡护时可以熟悉北岸的取景点'
       : hobby.preference === 'run' ? '市集离广场跑线近' : '附近咖啡摊有空缺', command: { action: 'applyJob', jobId } };
   }
-  const command = chooseAutonomousHobby(hobby, at, false);
-  if (command) return { command, label: hobby.options.find(option => option.command === command)!.label, reason: '有空推进自己的兴趣目标' };
-  return { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
+  return autonomousInterest(hobby, meetups, at, false) ?? { label: '留出空闲时间', reason: '等下一项兴趣活动或班次' };
 }
 
 export function ownLife(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
@@ -994,7 +1015,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   return { ...dialogueView(life.dialogues, actor, neighbors, at), ...options,
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
-    hobby, hobbyMeetups, market, delivery, housing, stall, budget: { balance: balanceOf(life, actor) },
+    hobby, hobbyMeetups, leisure: autonomousInterest(hobby, hobbyMeetups, at, true), market, delivery, housing, stall, budget: { balance: balanceOf(life, actor) },
     routine: { ...routineView(routineOf(life.routines, actor), at), next: nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity, delivery, housing, homeDistance, stall, context.stallDistance?.(actor) ?? Infinity) },
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),

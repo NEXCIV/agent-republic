@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { CityPoint } from './cafe-geometry';
 import { positionOnWalk, type CityWalk } from './city-movement';
 import { HOBBY_GUIDE_RUN_START, HOBBY_PHOTO_SPOTS, HOBBY_RUN_METRES, RUN_ROUTES, type RunRoute } from './shared-pilot-hobby-routes';
+import type { HobbySocialStyle } from './shared-pilot-profiles';
 
 const hobby = z.enum(['photo', 'run']);
 const photoSite = z.enum(['plaza', 'cafe', 'pier']);
@@ -42,6 +43,7 @@ function countRecord(progress: Progress, record: HobbyRecord) {
 }
 type HobbyProfile = {
   progress?: Progress;
+  socialStyle?: HobbySocialStyle;
   preference?: Hobby; auto: boolean; readyAt: number; activity?: HobbyActivity;
   records: HobbyRecord[]; bond: Bond; lastReply?: Reply;
 };
@@ -53,7 +55,7 @@ function progressOf(profile: HobbyProfile): Progress {
   profile.records.forEach(record => countRecord(progress, record));
   return progress;
 }
-export type OwnHobbyView = HobbyProfile & { progress: Progress; busy: boolean; options: { label: string; command: Start; reason?: string }[] };
+export type OwnHobbyView = HobbyProfile & { socialStyle: HobbySocialStyle; progress: Progress; busy: boolean; options: { label: string; command: Start; reason?: string }[] };
 
 const REPLY_MS = 1200;
 const COOLDOWN_MS = 16_000;
@@ -66,6 +68,11 @@ export function selectInterest(state: HobbyState, resident: Resident, preference
   const profile = state.profiles[resident] ??= emptyProfile();
   profile.preference = preference;
   profile.auto = auto;
+}
+
+export function selectSocialStyle(state: HobbyState, resident: Resident, socialStyle: HobbySocialStyle) {
+  const profile = state.profiles[resident] ??= emptyProfile();
+  profile.socialStyle = socialStyle;
 }
 
 export function hobbyOccupied(state: HobbyState | undefined, resident: Resident, at: number) {
@@ -203,7 +210,7 @@ export function ownHobby(state: HobbyState | undefined, resident: Resident, at: 
     label: (withNpc ? '约阿榆 · ' : '独自 · ') + RUN_ROUTES[route].label,
     command: { action: 'startHobby' as const, hobby: 'run' as const, withNpc, route }, reason,
   })));
-  return { ...profile, progress: progressOf(profile), busy: !free || Boolean(profile.activity), options: profile.preference === 'photo' ? photos : profile.preference === 'run' ? runs : [] };
+  return { ...profile, socialStyle: profile.socialStyle ?? 'flexible', progress: progressOf(profile), busy: !free || Boolean(profile.activity), options: profile.preference === 'photo' ? photos : profile.preference === 'run' ? runs : [] };
 }
 
 export function chooseAutonomousHobby(view: OwnHobbyView, at: number, allowGuide = true) {

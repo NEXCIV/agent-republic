@@ -915,6 +915,71 @@ sqliteTest('lets a hungry resident eat at full energy while a fed resident goes 
   } finally { t.close(); }
 });
 
+sqliteTest('exchanges leisure plans when two otherwise identical residents swap their social style', async () => {
+  const t = city();
+  try {
+    const create = async (name: string, socialStyle: string) => {
+      const response = await t.change({ action: 'claim', name, avatar: 'citizen', hobby: 'run', socialStyle });
+      expect(response.status).toBe(201);
+      return cookieFrom(response);
+    };
+    expect((await t.change({ action: 'claim', name: '试跑', avatar: 'citizen', hobby: 'run', socialStyle: 'forced' })).status).toBe(400);
+    const a = await create('松雪', 'solo');
+    const b = await create('晨光', 'social');
+    const act = (cookie: string, command: object) => t.change({ requestId: randomUUID(), ...command }, cookie);
+    const send = async (cookie: string, command: object) => {
+      const response = await act(cookie, command);
+      expect(response.status, await response.text()).toBe(200);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const expectPlans = async (solo: string, social: string) => {
+      const alone = await own(solo), together = await own(social);
+      expect(alone.routine.energy).toBe(together.routine.energy);
+      expect(alone.routine.hunger).toBe(together.routine.hunger);
+      expect(alone.hobby.socialStyle).toBe('solo');
+      expect(together.hobby.socialStyle).toBe('social');
+      expect(alone.routine.next).toMatchObject({ reason: expect.stringContaining('偏爱独处'),
+        command: { action: 'startHobby', hobby: 'run', withNpc: false } });
+      expect(together.routine.next).toMatchObject({ reason: expect.stringContaining('喜欢结伴'),
+        command: { action: 'inviteHobby' } });
+    };
+
+    expect((await t.get()).life.hobbies).not.toHaveProperty('profiles');
+    expect((await act('', { action: 'setSocialStyle', socialStyle: 'solo' })).status).toBe(401);
+    expect((await act(a, { action: 'setSocialStyle', socialStyle: 'social', residentId: '02' })).status).toBe(400);
+    for (const cookie of [a,b]) await send(cookie, { action: 'rentHome', homeId: 'garden' });
+    const arrivals = (await t.get()).residents.map((r: { movement: { arrivesAt: number } }) => r.movement.arrivesAt);
+    t.advanceTo(Math.max(...arrivals));
+    for (const cookie of [a,b]) await send(cookie, { action: 'setRoutine', enabled: true });
+    await expectPlans(a,b);
+    const replayAt = (await t.get()).serverTime;
+    t.restart();
+    const baseline = readFileSync(t.file);
+    await t.get();
+    t.tick();
+    expect((await own(a)).hobby.activity).toMatchObject({ hobby: 'run' });
+    expect((await own(b)).hobbyMeetups.plans[0]).toMatchObject({ from: '02', to: '01' });
+
+    t.restart();
+    writeFileSync(t.file, baseline);
+    t.advanceTo(replayAt);
+    await send(a, { action: 'setSocialStyle', socialStyle: 'social' });
+    await send(b, { action: 'setSocialStyle', socialStyle: 'solo' });
+    t.restart();
+    await expectPlans(b,a);
+    const invitation = (await own(a)).routine.next.command;
+    await send(a, invitation);
+    const offer = (await own(b)).hobbyMeetups.plans[0];
+    await send(b, { action: 'replyHobby', decision: 'decline', offerId: offer.id, revision: offer.revision });
+    expect((await own(a)).routine.next).toMatchObject({ reason: expect.stringContaining('先独自'),
+      command: { action: 'startHobby', withNpc: false } });
+    expect((await own(b)).hobbyMeetups.plans[0].status).toBe('declined');
+    const { key } = await (await t.change({ action: 'issue' }, a)).json();
+    expect((await t.agent(key, { action: 'setSocialStyle', socialStyle: 'solo', requestId: randomUUID() })).status).toBe(401);
+    expect((await own(a)).hobby.socialStyle).toBe('social');
+  } finally { t.close(); }
+});
+
 type InvitationView = import('../src/lib/shared-pilot-hobby-meetups').MeetupView;
 sqliteTest('changes an invitation decision after work has ended when the resident needs to recover', async () => {
   const t = city();

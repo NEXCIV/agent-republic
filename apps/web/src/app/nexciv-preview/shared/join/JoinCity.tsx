@@ -4,7 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
-import { SHARED_AVATARS, SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, type SharedPilotAvatar, type SharedPilotProfileView } from '@/lib/shared-pilot-profiles';
+import { HOBBY_SOCIAL_STYLES, SHARED_AVATARS, SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, type HobbySocialStyle, type SharedPilotAvatar, type SharedPilotProfileView } from '@/lib/shared-pilot-profiles';
 import type { ModelRunView } from '@/lib/shared-pilot-model';
 import { AvatarPreview } from './AvatarPreview';
 import { EntryCameraContext } from '../entry-camera';
@@ -37,6 +37,7 @@ export function JoinCity() {
   const [autoEnter, setAutoEnter] = useState<ConnectionMode | null>(null);
   const [name, setName] = useState('');
   const [hobby, setHobby] = useState('');
+  const [socialStyle, setSocialStyle] = useState<HobbySocialStyle>('flexible');
   const [avatar, setAvatar] = useState<SharedPilotAvatar>('citizen');
   const [restoring, setRestoring] = useState(false);
   const [returnInput, setReturnInput] = useState('');
@@ -108,7 +109,8 @@ export function JoinCity() {
     try {
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(action === 'claim' ? { action, name, avatar, ...(hobby && { hobby }) }
+        body: JSON.stringify(action === 'claim' ? { action, name, avatar, ...(hobby && { hobby }),
+          ...(socialStyle !== 'flexible' && { socialStyle }) }
           : action === 'restore' ? { action, recoveryCode: returnInput.trim() }
             : action === 'startModel' ? { action, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() } : { action }),
       });
@@ -241,6 +243,12 @@ export function JoinCity() {
       <label className={styles.field}>初始兴趣
         <select value={hobby} disabled={pending} onChange={event => setHobby(event.target.value)}>
           <option value="">进城后再选</option><option value="photo">城市摄影</option><option value="run">城市跑步</option>
+        </select>
+      </label>
+      <label className={styles.field}>生活偏好
+        <select aria-label="生活偏好" value={socialStyle} disabled={pending}
+          onChange={event => setSocialStyle(event.target.value as HobbySocialStyle)}>
+          {Object.entries(HOBBY_SOCIAL_STYLES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
       <button className={styles.primary} disabled={pending} type="submit">{pending ? '正在创建…' : '创建角色，下一步'}</button>

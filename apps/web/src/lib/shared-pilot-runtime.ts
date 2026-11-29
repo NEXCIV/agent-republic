@@ -3,7 +3,7 @@ import { isLegacyResident, SHARED_PILOT_MAX_TURNS, type SharedPilotMoveRequest, 
 import { SharedPilotError, SharedPilotStore } from './shared-pilot-store';
 import { availableSurveyIntents, meetingActive, nextSpeaker, type SharedMeeting } from './shared-pilot-social';
 import { SURVEY_CHECKPOINTS, SURVEY_OBSERVATION_MS, surveyActive } from './shared-pilot-survey';
-import type { SharedPilotProfile } from './shared-pilot-profiles';
+import type { SharedPilotProfile, SharedPilotProfileDraft } from './shared-pilot-profiles';
 import { chooseModelAction, SharedPilotModelRun, type ModelConfig } from './shared-pilot-model';
 import { CITY_PLACES } from './city-movement';
 import type { CafeTalk, DrinkCoffee, OrderCoffee } from './shared-pilot-cafe';
@@ -15,7 +15,6 @@ import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
-import { chooseAutonomousHobby, type Hobby } from './shared-pilot-hobbies';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -142,7 +141,7 @@ export class SharedPilotRuntime {
     this.start();
     return receipt;
   }
-  claimProfile(profile: Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby }, profileResidents: readonly SharedPilotResidentId[], session: string) {
+  claimProfile(profile: SharedPilotProfileDraft, profileResidents: readonly SharedPilotResidentId[], session: string) {
     const claimed = this.store.claim(profile, profileResidents, session);
     const { residentId } = claimed.profile;
     if (!this.connections.some(c => c.residentId === residentId)) {
@@ -221,6 +220,7 @@ export class SharedPilotRuntime {
       case 'socialOffer':
       case 'socialReply':
       case 'setRoutine':
+      case 'setSocialStyle':
       case 'restHere':
       case 'offerStallCover':
       case 'acceptStallCover':
@@ -444,14 +444,13 @@ export class SharedPilotRuntime {
       if (!autonomous.has(residentId) || this.modelRuns.has(residentId)
         || this.modelProfile(residentId).mcpConnected) continue;
       const observation = this.observeConnection(connection);
-      const meetups = observation.lifeSelf.hobbyMeetups;
       const routine = observation.lifeSelf.routine;
-      const command = routine.enabled ? routine.next?.command : meetups.options.find(option => option.preferred)?.command ??
-        (meetups.pending ? undefined : chooseAutonomousHobby(observation.lifeSelf.hobby, observation.serverTime));
+      const agenda = routine.enabled ? routine.next : observation.lifeSelf.leisure;
+      const command = agenda?.command;
       try {
         if (routine.enabled && this.restSuggestion(connection, observation)) continue;
         if (!command) continue;
-        this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, routine.enabled ? routine.next?.reason : undefined);
+        this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, agenda?.reason);
         hobbyStarted = true;
       } catch (error) {
         if (!(error instanceof SharedPilotError) || !['BUSY', 'CONFLICT', 'UNREACHABLE', 'LIMIT_REACHED'].includes(error.code)) throw error;

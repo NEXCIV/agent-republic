@@ -5,9 +5,11 @@ import type { MeetupView } from '../../../lib/shared-pilot-hobby-meetups';
 import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
 import { useRef, useState } from 'react';
 import type { HobbyCommand, OwnHobbyView } from '../../../lib/shared-pilot-hobbies';
+import { HOBBY_SOCIAL_STYLES, type HobbySocialStyle } from '../../../lib/shared-pilot-profiles';
 import styles from './shared.module.css';
 
-type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'] | MeetupView['options'][number]['command'];
+type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'] | MeetupView['options'][number]['command']
+  | { action: 'setSocialStyle'; socialStyle: HobbySocialStyle };
 type HobbyKind = NonNullable<OwnHobbyView['preference']>;
 
 const interestLabels = { photo: '城市摄影', run: '城市跑步' } satisfies Record<HobbyKind, string>;
@@ -66,7 +68,7 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
       }
       retry.current = null;
       setLastAcceptedAt(result.acceptedAt);
-      setMessage({ text: command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
+      setMessage({ text: command.action === 'setSocialStyle' ? '生活偏好已保存。' : command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
         ? '已发出邀请。' : command.action === 'replyHobby' ? '已记录回应。' : '已安排活动。' });
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : '连接中断，请重试。', error: true });
@@ -84,6 +86,12 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
         {interestLabels[kind]}
       </button>)}
     </div>
+    <label>生活偏好
+      <select aria-label="生活偏好" value={hobby.socialStyle} disabled={locked}
+        onChange={event => void submit({ action: 'setSocialStyle', socialStyle: event.target.value as HobbySocialStyle })}>
+        {Object.entries(HOBBY_SOCIAL_STYLES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </label>
     {preference && <button type="button" className={styles.hobbyToggle} aria-pressed={hobby.auto} disabled={locked}
       onClick={() => void submit({ action: 'setHobby', hobby: preference, auto: !hobby.auto })}>
       自主安排 <span>{hobby.auto ? '已开启' : '已关闭'}</span>
