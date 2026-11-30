@@ -40,8 +40,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     && path.extname(file).toLowerCase() === '.sqlite' && keys.every((key) => SHARED_PILOT_SECRET.test(key))
     && new Set(keys).size === keys.length;
   const navigation = { city: shared ? SHARED_CITY : CITY_PREVIEW, join: shared && keys.length < 2 ? JOIN_CITY : null };
+  // Wallet extensions can add attributes to the root element before React hydrates.
   return (
-    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`}>
+    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <body>
         <a className="skip-link" href="#main">
           Skip to content
