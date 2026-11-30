@@ -1,17 +1,28 @@
 import { z } from 'zod';
+import { EXCHANGE_ASSETS, EXCHANGE_SYMBOLS, type ExchangeSymbol } from './shared-pilot-exchange-assets';
 
-export const EXCHANGE_SYMBOLS = ['BTC', 'ETH'] as const;
-export type ExchangeSymbol = typeof EXCHANGE_SYMBOLS[number];
 export type Candle = { at: number; open: number; high: number; low: number; close: number };
-export type ExchangeMarket = { source: 'demo' | 'binance'; status: 'ready' | 'loading' | 'stale'; bars: Record<ExchangeSymbol, Candle[]> };
-const anchors: Record<ExchangeSymbol, number> = { BTC: 60_000, ETH: 3_000 };
+type AssetStatus = 'ready' | 'loading' | 'stale';
+export type ExchangeMarket = {
+  // 'binance' is the persisted key for the live-price mode.
+  source: 'demo' | 'binance';
+  statuses: Record<ExchangeSymbol, AssetStatus>;
+  bars: Record<ExchangeSymbol, Candle[]>;
+};
+
+function bySymbol<T>(create: (symbol: ExchangeSymbol) => T): Record<ExchangeSymbol, T> {
+  return Object.fromEntries(EXCHANGE_SYMBOLS.map(symbol => [symbol, create(symbol)])) as Record<ExchangeSymbol, T>;
+}
+
 const demoPrice = (frame: number, symbol: ExchangeSymbol) => {
-  const i = frame + (symbol === 'ETH' ? 5 : 0);
-  return Math.round(100 * anchors[symbol] * (1 + .045 * Math.sin(i / 4) + .008 * Math.sin(i * 1.4))) / 100;
+  const { anchor } = EXCHANGE_ASSETS[symbol];
+  const precision = anchor < 10 ? 10_000 : 100;
+  const i = frame + EXCHANGE_SYMBOLS.indexOf(symbol) * 5;
+  return Math.round(precision * anchor * (1 + .045 * Math.sin(i / 4) + .008 * Math.sin(i * 1.4))) / precision;
 };
 
 export function unitPriceCents(symbol: ExchangeSymbol, price: number) {
-  return Math.max(1, Math.round(price / anchors[symbol] * 10_000));
+  return Math.max(1, Math.round(price / EXCHANGE_ASSETS[symbol].anchor * 10_000));
 }
 
 function demoBars(symbol: ExchangeSymbol, at: number) {
@@ -26,17 +37,30 @@ function demoBars(symbol: ExchangeSymbol, at: number) {
 
 const priceSchema = z.string().transform(Number).pipe(z.number().finite().positive().max(1_000_000_000));
 const klineSchema = z.array(z.tuple([z.number().int(), priceSchema, priceSchema, priceSchema, priceSchema, z.string(), z.number().int()]).rest(z.unknown()));
-export function parseSpotBars(input: unknown, at: number): Candle[] {
+function parseSpotBars(input: unknown, at: number): Candle[] {
   return klineSchema.parse(input)
     .filter(([, , , , , , end]) => end <= at)
     .map(([, open, high, low, close, , end]) => ({ at: end, open, high, low, close }));
+}
+
+const krakenResponse = z.object({ error: z.array(z.string()).length(0), result: z.record(z.string(), z.unknown()) });
+const krakenRows = z.array(z.tuple([z.number().int(), priceSchema, priceSchema, priceSchema, priceSchema,
+  z.string(), z.string(), z.number().int().nonnegative()]));
+function parseKrakenBars(input: unknown, pair: string, at: number): Candle[] {
+  const rows = krakenRows.parse(krakenResponse.parse(input).result[pair]);
+  // Kraken includes its open bucket and carries prices forward on minutes with zero trades.
+  const closed = rows.slice(0, -1).filter(([start]) => (start + 60) * 1000 - 1 <= at);
+  const lastTraded = closed.map(row => row[7] > 0).lastIndexOf(true);
+  if (lastTraded < 0) return [];
+  return closed.slice(Math.max(0, lastTraded - 48), lastTraded + 1)
+    .map(([start, open, high, low, close]) => ({ at: (start + 60) * 1000 - 1, open, high, low, close }));
 }
 
 const REFRESH_MS = 15_000;
 const MAX_QUOTE_AGE_MS = 85_000;
 
 export class SharedExchangeFeed {
-  private bars: ExchangeMarket['bars'] = { BTC: [], ETH: [] };
+  private bars = bySymbol<Candle[]>(() => []);
   private nextFetchAt = 0;
   private loading = false;
 
@@ -46,23 +70,30 @@ export class SharedExchangeFeed {
     if (this.source !== 'binance' || this.loading || at < this.nextFetchAt) return;
     this.loading = true;
     this.nextFetchAt = at + REFRESH_MS;
-    const download = async (symbol: ExchangeSymbol) => {
-      const response = await this.get(`https://data-api.binance.vision/api/v3/klines?symbol=${symbol}USDT&interval=1m&limit=50`,
-        { signal: AbortSignal.timeout(4500), cache: 'no-store' });
-      if (!response.ok) throw new Error('Spot market response unavailable');
-      return parseSpotBars(await response.json(), at);
-    };
-    void Promise.all([download('BTC'), download('ETH')]).then(([BTC, ETH]) => {
-      if (BTC.length && ETH.length) this.bars = { BTC, ETH };
-    }).catch(() => {
-      // Preserve timestamps so the caller can mark the last successful quote stale.
-    }).finally(() => { this.loading = false; });
+    void Promise.allSettled(EXCHANGE_SYMBOLS.map(symbol => this.download(symbol, at)))
+      .finally(() => { this.loading = false; });
+  }
+
+  private async download(symbol: ExchangeSymbol, at: number) {
+    const { pair, provider } = EXCHANGE_ASSETS[symbol];
+    const url = provider === 'binance'
+      ? `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=1m&limit=50`
+      : `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=1&asset_class=tokenized_asset&since=${Math.floor(at / 1000) - 7200}`;
+    const response = await this.get(url, { signal: AbortSignal.timeout(4500), cache: 'no-store' });
+    if (!response.ok) throw new Error('Spot market response unavailable');
+    const input: unknown = await response.json();
+    const bars = provider === 'binance' ? parseSpotBars(input, at) : parseKrakenBars(input, pair, at);
+    const last = bars.at(-1);
+    if (last && last.at >= (this.bars[symbol].at(-1)?.at ?? 0)) this.bars[symbol] = bars;
   }
 
   view(at: number): ExchangeMarket {
-    if (this.source === 'demo') return { source: 'demo', status: 'ready', bars: { BTC: demoBars('BTC', at), ETH: demoBars('ETH', at) } };
-    const empty = !this.bars.BTC.length || !this.bars.ETH.length;
-    const current = EXCHANGE_SYMBOLS.every(symbol => at - (this.bars[symbol].at(-1)?.at ?? 0) <= MAX_QUOTE_AGE_MS);
-    return { source: 'binance', status: empty ? 'loading' : current ? 'ready' : 'stale', bars: this.bars };
+    const bars = this.source === 'demo' ? bySymbol(symbol => demoBars(symbol, at)) : this.bars;
+    const statuses = bySymbol<AssetStatus>(symbol => {
+      const last = bars[symbol].at(-1);
+      if (!last) return 'loading';
+      return at - last.at > MAX_QUOTE_AGE_MS ? 'stale' : 'ready';
+    });
+    return { source: this.source, statuses, bars };
   }
 }

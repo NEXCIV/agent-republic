@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
-import { EXCHANGE_SYMBOLS, unitPriceCents, type Candle, type ExchangeMarket, type ExchangeSymbol } from './shared-pilot-exchange-market';
+import { EXCHANGE_ASSETS, EXCHANGE_SYMBOLS, type ExchangeSymbol } from './shared-pilot-exchange-assets';
+import { unitPriceCents, type Candle, type ExchangeMarket } from './shared-pilot-exchange-market';
 
 export const EXCHANGE_TABLES = ['shared_pilot_exchange_accounts', 'shared_pilot_exchange_log', 'shared_pilot_exchange_fund'];
 export const EXCHANGE_SQL = `
@@ -51,14 +52,17 @@ export class ExchangeConflict extends Error {}
 
 function positionTotal(account: Account, market: ExchangeMarket) {
   return EXCHANGE_SYMBOLS.reduce((sum, symbol) => {
+    const position = account.positions[symbol];
+    if (!position) return sum;
     const latest = market.bars[symbol].at(-1);
-    return sum + (latest ? valueOf(account.positions[symbol]?.quantity ?? 0, unitPriceCents(symbol, latest.close)) : 0);
+    return sum + (latest ? valueOf(position.quantity, unitPriceCents(symbol, latest.close)) : position.costCents);
   }, 0);
 }
 
 function decide(account: Account, symbol: ExchangeSymbol, bars: Candle[], lifeTickets: number, hungry: boolean, market: ExchangeMarket, at: number): Decision {
   const quote = bars.at(-1)!;
   const prior = bars.at(-3) ?? quote;
+  const { ticker } = EXCHANGE_ASSETS[symbol];
   const position = account.positions[symbol];
   const value = valueOf(position?.quantity ?? 0, unitPriceCents(symbol, quote.close));
   const recovery = quote.close / prior.close - 1;
@@ -70,8 +74,8 @@ function decide(account: Account, symbol: ExchangeSymbol, bars: Candle[], lifeTi
   if (position && needsCash) return decision('sell', lifeReason + '决定减仓，给之后转回生活费做准备。');
   if (position) {
     const gain = (value / Math.max(1, position.costCents) - 1) * 100;
-    if (gain <= (cautious ? -2.5 : -4)) return decision('sell', `${symbol} 持仓市值较成本低 ${(-gain).toFixed(2)}%，达到策略的减仓条件。`);
-    if (gain >= (cautious ? 2.5 : 3.5)) return decision('sell', `${symbol} 持仓市值较成本高 ${gain.toFixed(2)}%，达到策略的止盈条件。`);
+    if (gain <= (cautious ? -2.5 : -4)) return decision('sell', `${ticker} 持仓市值较成本低 ${(-gain).toFixed(2)}%，达到策略的减仓条件。`);
+    if (gain >= (cautious ? 2.5 : 3.5)) return decision('sell', `${ticker} 持仓市值较成本高 ${gain.toFixed(2)}%，达到策略的止盈条件。`);
   }
   if (needsCash) return decision('hold', lifeReason + '这次先观望。');
   if (account.cashCents < MIN_BUY_CENTS) return decision('hold', '交易账户可用余额不足，继续观察。');
@@ -80,7 +84,7 @@ function decide(account: Account, symbol: ExchangeSymbol, bars: Candle[], lifeTi
   const limit = Math.min(account.cashCents, account.policy.perTrade * 100, remaining);
   const entrySignal = (cautious ? .02 : .007) * (market.source === 'binance' ? .1 : 1);
   if (limit >= MIN_BUY_CENTS && recovery >= entrySignal) {
-    return decision('buy', `${symbol} 较两根 K 线前上涨 ${(recovery * 100).toFixed(2)}%。生活费已留足，单笔最多用 ${(limit / 100).toFixed(2)} 券试仓。`);
+    return decision('buy', `${ticker} 较两根 K 线前上涨 ${(recovery * 100).toFixed(2)}%。生活费已留足，单笔最多用 ${(limit / 100).toFixed(2)} 券试仓。`);
   }
   return decision('hold', '这段价格走势尚未达到当前策略的买卖条件。');
 }
@@ -113,6 +117,7 @@ export class ExchangeBook {
     if (command.action === 'exchangePolicy') {
       const { enabled, strategy, symbol, reserve, perTrade, maxPosition } = command;
       if (perTrade > maxPosition) throw new ExchangeConflict('单笔上限需要小于或等于仓位上限。');
+      if (symbol !== account.policy.symbol) account.decision = undefined;
       account.policy = { enabled, strategy, symbol, reserve, perTrade, maxPosition };
       account.pending = undefined;
       account.lastQuoteAt = undefined;
@@ -175,12 +180,13 @@ export class ExchangeBook {
   }
 
   advance(market: ExchangeMarket, at: number, conditions: (id: Resident) => { lifeTickets: number; hungry: boolean }) {
-    if (market.status !== 'ready' || this.fund().source !== market.source) return;
+    if (this.fund().source !== market.source) return;
     const rows = this.db.prepare('SELECT resident_id,state FROM shared_pilot_exchange_accounts WHERE enabled=1 ORDER BY resident_id').all();
     for (const row of rows) {
       const id = row.resident_id as Resident;
       const account = JSON.parse(String(row.state)) as Account;
       const symbol = account.policy.symbol;
+      if (market.statuses[symbol] !== 'ready') continue;
       const bars = market.bars[symbol];
       const quote = bars.at(-1);
       if (!quote || (account.lastQuoteAt ?? -1) >= quote.at) continue;

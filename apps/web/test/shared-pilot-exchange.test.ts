@@ -12,17 +12,34 @@ const origin = 'http://127.0.0.1:3142';
 const endpoint = origin + '/api/nexciv-preview/shared';
 const engine = globalThis as typeof globalThis & { nexcivSharedPilot?: { runtime: SharedPilotRuntime } };
 
-it('keeps the last closed quote and visibly expires it during a feed outage', async () => {
+it('keeps provider failures separate and only uses closed quotes with stock trades', async () => {
   const at = 1_800_000_000_000;
-  const market = new SharedExchangeFeed('binance', async () => new Response(JSON.stringify([
-    [at - 60_000, '40', '45', '40', '44', '12', at - 1],
-    [at, '44', '50', '42', '49', '12', at + 59_999],
-  ])));
-  expect(market.view(at).status).toBe('loading');
+  let outage = false;
+  const market = new SharedExchangeFeed('binance', async input => {
+    const url = new URL(String(input));
+    if (outage) return new Response(null, { status: 503 });
+    if (url.hostname === 'api.kraken.com') {
+      const pair = url.searchParams.get('pair')!;
+      if (pair !== 'NVDAxUSD') return Response.json({ error: ['Unknown asset pair'] });
+      return Response.json({ error: [], result: { [pair]: [
+        [at / 1000 - 120, '120', '124', '119', '123', '122', '12', 2],
+        [at / 1000 - 60, '123', '123', '123', '123', '0', '0', 0],
+        [at / 1000, '123', '150', '122', '149', '128', '14', 3],
+      ], last: at / 1000 } });
+    }
+    return Response.json([
+      [at - 60_000, '40', '45', '40', '44', '12', at - 1],
+      [at, '44', '50', '42', '49', '12', at + 59_999],
+    ]);
+  });
+  expect(market.view(at).statuses.BTC).toBe('loading');
   market.refresh(at);
-  await vi.waitFor(() => expect(market.view(at).status).toBe('ready'));
+  await vi.waitFor(() => expect(market.view(at).statuses).toMatchObject({ BTC: 'ready', SOL: 'ready', NVDAX: 'ready', AAPLX: 'loading' }));
   expect(market.view(at).bars.BTC.map(bar => bar.close)).toEqual([44]);
-  expect(market.view(at + 90_000)).toMatchObject({ status: 'stale', bars: { BTC: [{ close: 44 }] } });
+  expect(market.view(at).bars.NVDAX).toEqual([{ at: at - 60_001, open: 120, high: 124, low: 119, close: 123 }]);
+  outage = true;
+  market.refresh(at + 90_000);
+  expect(market.view(at + 90_000)).toMatchObject({ statuses: { BTC: 'stale', NVDAX: 'stale' }, bars: { BTC: [{ close: 44 }] } });
 });
 
 it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simulated exchange and its recaps private and durable', async () => {
@@ -47,7 +64,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simul
     const starter = await read();
     expect(starter.account).toBeNull();
     expect(starter.market.source).toBe('demo');
-    expect(Object.keys(starter.market.bars)).toEqual(['BTC', 'ETH']);
+    expect(Object.keys(starter.market.bars)).toEqual(['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK', 'AAPLX', 'NVDAX', 'TSLAX', 'SPYX', 'QQQX']);
     const alice = await claim('林川');
     const bob = await claim('阿穗');
     const transfer = { action: 'exchangeTransfer', requestId: randomUUID(), direction: 'deposit', tickets: 6 };
@@ -60,6 +77,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simul
     expect((await send({ ...transfer, tickets: 5 }, alice)).status).toBe(409);
     expect((await read(alice)).account).toMatchObject({ cashCents: 600, lifeTickets: 6 });
     const policy = { action: 'exchangePolicy', requestId: randomUUID(), enabled: true, strategy: 'balanced', symbol: 'BTC', reserve: 4, perTrade: 3, maxPosition: 6 };
+    expect((await send({ ...policy, symbol: 'UNKNOWN' }, alice)).status).toBe(400);
     expect((await send(policy, alice)).status).toBe(200);
     for (let step = 0; step < 75; step++) {
       now += 8_000;
@@ -79,6 +97,16 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simul
     expect(active.fund.feesCents).toBeGreaterThanOrEqual(buy.feeCents + sale.feeCents);
     expect((await read(bob)).account.trades).toEqual([]);
     expect((await read()).account).toBeNull();
+    expect((await send({ ...policy, symbol: 'NVDAX' }, bob)).status).toBe(200);
+    expect((await send({ ...transfer, requestId: randomUUID() }, bob)).status).toBe(200);
+    for (let step = 0; step < 75; step++) {
+      now += 8_000;
+      engine.nexcivSharedPilot?.runtime.tick();
+      if ((await read(bob)).account.trades.length) break;
+    }
+    expect((await read(bob)).account.trades[0]).toMatchObject({ symbol: 'NVDAX', side: 'buy' });
+    expect((await read(alice)).account.trades.every(trade => trade.symbol === 'BTC')).toBe(true);
+    expect((await send({ ...policy, symbol: 'NVDAX', enabled: false, requestId: randomUUID() }, bob)).status).toBe(200);
     expect((await send({ ...policy, enabled: false, requestId: randomUUID() }, alice)).status).toBe(200);
     const payroll = (await read()).fund;
     expect((await send({ action: 'applyJob', jobId: 'cafe', requestId: randomUUID() }, alice)).status).toBe(200);

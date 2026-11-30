@@ -39,6 +39,8 @@
 .agent a { color: #f5d78a; }
 .quote { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .quote small { color: var(--muted); font-size: 12px; text-align: right; }
+.marketPicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.marketPicker select { min-height: 36px; max-width: 100%; background: #252729; color: var(--ink); border: 1px solid var(--frame); border-radius: 5px; padding: 6px 8px; font-size: 13px; }
 .switcher { display: inline-flex; gap: 4px; padding: 3px; background: #242628; border-radius: 8px; }
 .header button, .switcher button, .tabs button, .trade button, .secondary {
   color: var(--ink); background: none; border: 1px solid transparent; border-radius: 5px; cursor: pointer;
