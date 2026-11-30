@@ -73,6 +73,7 @@ type Callbacks = {
   fps: (value: number) => void;
   onSelect?: (selection: WalkSelection | null) => void;
   onFreeCamera?: () => void;
+  onEntryReady?: () => void;
 };
 
 export type WalkController = {
@@ -1672,6 +1673,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }
     }
 
+    let enteredResident = false;
     if (entryTarget) {
       const actor = sharedActors.get(entryTarget.id);
       const overviewSettled = overviewStatus === 'unavailable'
@@ -1681,6 +1683,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         startFollow(id, ENTRY_DURATION_MS);
         resetFollowCamera();
         selection = { kind: 'resident', id };
+        enteredResident = true;
       }
     }
     const flight = entryFlight;
@@ -1949,6 +1952,11 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       updateSelectionOutline();
     }
     renderer.render(scene, camera);
+    if (wide && overviewStatus === 'loading') {
+      overviewStatus = 'ready';
+      callbacks.overview(overviewStatus);
+    }
+    if (enteredResident) callbacks.onEntryReady?.();
     const showStreetDetails = mode === 'east' || mode === 'west' || mode === 'research'
       || (mode === 'follow' && patrol && patrol.root.position.z > -44) || orbitDistance < 59;
     const readyForDetails = !actorLoading && now - firstCityFrame > 650
@@ -2260,7 +2268,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       if (ended || contextLost) return;
       const { scene: asset } = await loader.parseAsync(bytes, ASSET_PATH);
       if (ended || contextLost) { disposeModel(asset); return; }
-      citywide = asset;
       asset.visible = false;
       prepareEnvironment(asset, 1, true);
       softenRetailWindows(asset);
@@ -2272,9 +2279,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         if (match) registerLandmark(match[1], node);
       });
       scene.add(asset);
+      citywide = asset;
       if (mode === 'overview' && (!sharedMode || (!hasMapFocus && !framedLandmark))) resetOrbit();
-      overviewStatus = 'ready';
-      callbacks.overview(overviewStatus);
     }).catch(() => {
       if (ended || contextLost) return;
       overviewStatus = 'unavailable';

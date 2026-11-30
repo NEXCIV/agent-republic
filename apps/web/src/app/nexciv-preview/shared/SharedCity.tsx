@@ -12,6 +12,7 @@ import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/sh
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { createWalk, type AgentReport, type DistrictStatus, type WalkController, type WalkSelection } from '../walk';
 import { CityExplorer } from '../CityExplorer';
+import { CityLoading } from '../CityLoading';
 import { CityExchange } from './CityExchange';
 import { PlayerNotes } from './PlayerNotes';
 import { SharedCivicPanel } from './SharedCivicPanel';
@@ -92,6 +93,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const explorerTrigger = useRef<HTMLButtonElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const [staticMode, setStaticMode] = useState(false);
+  const modeControl = useRef<HTMLButtonElement>(null);
   const [albumFocus, setAlbumFocus] = useState(0);
   const [scene, setScene] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [overview, setOverview] = useState<DistrictStatus>('idle');
@@ -241,6 +243,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         district: () => {}, overview: setOverview, fps: setFps,
         onSelect: (item) => { if (item) inspect(item, true); },
         onFreeCamera: freeCamera,
+        onEntryReady: () => { setView('self'); setEntryProfile(null); },
       }, false, true);
       world.current = controller;
       controller.syncShared(latest.current, latest.current?.ownResidentId);
@@ -255,22 +258,36 @@ export function SharedCity({ children }: { children: ReactNode }) {
     focusOverview();
   }, [focusOverview, joining]);
 
-  const live3d = scene === 'ready' && !staticMode;
-  const showCity = live3d && (view !== 'overview' || overview === 'ready' || overview === 'unavailable');
-  const loadingCity = !staticMode && scene !== 'fallback' && !showCity;
-  const previewStatus = staticMode || scene === 'fallback' ? '2D 城市预览'
-    : showCity ? '3D 城市已就绪' : '正在加载 3D 城市…';
+  const live3d = scene === 'ready' && overview === 'ready' && !staticMode;
+  const failed3d = scene === 'fallback' || overview === 'unavailable'
+    || (entryProfile !== null && reports[entryProfile.residentId]?.status === 'unavailable');
+  const loadStage = staticMode ? null : failed3d ? 'failed' : scene !== 'ready' ? 'scene'
+    : overview !== 'ready' ? 'overview' : !snapshot ? 'sync' : entryProfile && !joining ? 'resident' : null;
+  const showLoading = !joining && loadStage !== null;
+  const previewStatus = staticMode ? '2D 城市预览' : ({
+    failed: '3D 城市加载失败', scene: '正在加载 3D 城市…', overview: '正在加载全城地图…',
+    sync: '正在同步城市状态…', resident: '正在加载你的居民…', ready: '3D 城市已就绪',
+  })[loadStage ?? 'ready'];
+  const entryMatches = Boolean(entryProfile && snapshot?.ownResidentId === entryProfile.residentId
+    && snapshot.profiles.some(profile => profile.residentId === entryProfile.residentId && profile.avatar === entryProfile.avatar));
   useEffect(() => {
-    if (joining || !entryProfile) return;
-    const { residentId, avatar } = entryProfile;
-    if (staticMode || scene === 'fallback' || reports[residentId]?.status === 'unavailable') {
-      setEntryProfile(null);
-    } else if (showCity && snapshot?.ownResidentId === residentId && snapshot.profiles.some((profile) => profile.residentId === residentId && profile.avatar === avatar)) {
-      world.current?.enterResident(residentId, avatar);
-      setView('self');
-      setEntryProfile(null);
+    if (!joining && live3d && !failed3d && entryProfile && entryMatches) {
+      world.current?.enterResident(entryProfile.residentId, entryProfile.avatar);
     }
-  }, [entryProfile, reports, joining, scene, showCity, snapshot, staticMode]);
+  }, [entryProfile, entryMatches, failed3d, joining, live3d]);
+
+  function useStatic() {
+    setEntryProfile(null);
+    setStaticMode(true);
+    window.requestAnimationFrame(() => modeControl.current?.focus({ preventScroll: true }));
+  }
+
+  function start3D() {
+    setScene('loading');
+    setOverview('idle');
+    setStaticMode(false);
+    setRenderAttempt(attempt => attempt + 1);
+  }
   const social = snapshot?.social;
   const meeting = social?.meeting;
   const survey = snapshot?.survey;
@@ -336,14 +353,15 @@ export function SharedCity({ children }: { children: ReactNode }) {
     <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} data-exchange-open={panel === 'exchange'} aria-label="共享城市观察">
       {/* The existing original city render provides the loading and 2D fallback. */}
       <img className={base.poster} src="/nexciv-walk/city-dusk.webp" alt="湖畔城区俯视图" />
-      <div ref={viewport} className={base.viewport} data-live={showCity} data-overview={overview} data-camera-mode={view} aria-hidden={!showCity} inert={!showCity} />
+      <div ref={viewport} className={base.viewport} data-live={live3d} data-overview={overview} data-camera-mode={view} aria-hidden={!live3d || showLoading} inert={!live3d || showLoading} />
       <SiteHeader className={`${base.hudHeader} ${styles.header}`} back={joining ? SHARED_CITY : undefined} controls={<>
         {!joining && lifeProps && <span className={styles.wallet} aria-label={lifeProps.own.budget.balance + ' 张生活券'}><CityGlyph name="ticket" />{lifeProps.own.budget.balance} 生活券</span>}
-        <span className={styles.connection} data-live={joining || loadingCity ? showCity : status === 'live'} role="status"><i />{joining || loadingCity ? previewStatus : status === 'live' ? '已同步' : status === 'connecting' ? '正在连接' : '连接中断'} · DEMO</span>
-        <button type="button" onClick={() => { if (!staticMode && scene !== 'fallback') setStaticMode(true); else { setScene('loading'); setOverview('idle'); setStaticMode(false); setRenderAttempt((attempt) => attempt + 1); } }}>{staticMode || scene === 'fallback' ? '开启 3D' : '2D'}</button>
+        <span className={styles.connection} data-live={joining || showLoading ? live3d && loadStage === null : status === 'live'} role="status"><i />{joining || showLoading ? previewStatus : status === 'live' ? '已同步' : status === 'connecting' ? '正在连接' : '连接中断'} · DEMO</span>
+        <button ref={modeControl} type="button" onClick={staticMode || failed3d ? start3D : useStatic}>{staticMode ? '开启 3D' : failed3d ? '重试 3D' : '2D'}</button>
       </>} />
       <EntryCameraContext.Provider value={setEntryProfile}>{children}</EntryCameraContext.Provider>
-      {!joining && <>
+      {showLoading && <CityLoading stage={loadStage} onUseStatic={useStatic} onRetry={failed3d ? start3D : undefined} />}
+      {!joining && <div aria-hidden={showLoading} inert={showLoading}>
       <div className={styles.residentHud}>
         <nav className={styles.residentTools} aria-label="观察与沟通">
           <button type="button" disabled={!live3d} onClick={focusOverview} aria-pressed={view === 'overview' && focusedBuilding === null}>
@@ -468,10 +486,10 @@ export function SharedCity({ children }: { children: ReactNode }) {
           </article>;
         })}
         {message && <p role="alert" className={styles.alert}>{message} <Link href={CITY_PREVIEW}>打开独立城市试玩</Link></p>}
-        {!live3d && <p className={styles.explain}>{staticMode || scene === 'fallback' ? '2D 状态观察' : '正在载入实时城市模型…'}</p>}
+        {staticMode && <p className={styles.explain}>2D 状态观察</p>}
         </aside>
       </div>
-      {showCity && <p id="shared-camera-controls" className={base.srOnly}>点街区定位，滚轮缩放，左键拖动旋转，右键拖动平移。键盘可用方向键和 + / −。</p>}
+      {live3d && <p id="shared-camera-controls" className={base.srOnly}>点街区定位，滚轮缩放，左键拖动旋转，右键拖动平移。键盘可用方向键和 + / −。</p>}
       <div className={styles.worldClock} role="group" aria-label="城市时间">
         <CityGlyph name="clock" />
         {snapshot ? <time dateTime={new Date(snapshot.serverTime).toISOString()} title="城市时间 · UTC+8">{cityClock.format(snapshot.serverTime)}</time> : <span>时间同步中</span>}
@@ -551,7 +569,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           <HousingPanel {...lifeProps} names={residentNames} />
         </HudPanel>
       </>}
-      {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}
+      {catchDisplay && !showLoading && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}
       <HudPanel id="activity" title="城市动态" open={panel === 'activity'} onClose={closeExplorer}>
         {exploration.length > 0 && <section className={styles.meeting} aria-label="居民初次探索">
           <div className={styles.panelHead}><h2>居民初次探索</h2><small>AI 模拟</small></div>
@@ -600,7 +618,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         </li>)}</ol> : <p>等待居民首次行动。所有位置和事件都来自同一个服务端存档。</p>}
         <div className={styles.journalFooter}>{snapshot?.running === false ? '本轮规则活动暂未继续' : '链下规则模拟 · 非链上交易'} {live3d && fps > 0 && <span>{fps} FPS</span>}</div>
       </HudPanel>
-      </>}
+      </div>}
     </section>
   </div>;
 }
