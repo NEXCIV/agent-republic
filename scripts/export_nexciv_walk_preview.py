@@ -780,6 +780,9 @@ def stage_assets(scene, graph, chunk, library=DEST):
             face_limit = 12000
             if name.startswith(("Park woodland", "Far bank woodland")):
                 face_limit = 380
+            elif name.startswith(("HI3D | Green Planter Tree", "HI3D | Autumn Planter Tree", "Courtyard | roses")):
+                # Repeated plantings are small in the overview. Street chunks keep their own meshes.
+                face_limit = 3000
             if len(mesh.polygons) > face_limit:
                 parts.append((asset, face_limit))
         elif chunk in {"research", "residential"} and len(mesh.polygons) > 55000:
