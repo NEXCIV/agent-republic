@@ -26,7 +26,8 @@ import { COUNCIL_NOTICE_APPROACH, COUNCIL_NOTICE_READING_SPOT } from './council-
 import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema, sharedTheatreView, SHARED_THEATRE_RULES, theatreSeat } from './shared-pilot-civic';
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
-  lifeProjection, marketRequests, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, STARTER_TICKETS, type JobId, type LifeState } from './shared-pilot-life';
+  changeLifeBalance, lifeCashBalances, lifeProjection, marketRequests, registerLifeResident, residentRoutine, ownLife, performLife,
+  settleHobbyMeetups, STARTER_TICKETS, type JobId, type LifeState } from './shared-pilot-life';
 import { HOMES, type HomeId } from './shared-pilot-housing';
 import { STALL_LABELS, stallsBusyUntil, type StallSite } from './shared-pilot-breakfast';
 import { deliveryOpen } from './shared-pilot-supply';
@@ -44,11 +45,12 @@ import { CAFE_OWNER, CITY_NPCS, PIER_FISHER, SHARED_SIMULATION_RESIDENT_IDS, cit
 import { EXCHANGE_SQL, EXCHANGE_TABLES, ExchangeBook, ExchangeConflict, type ExchangeAction } from './shared-pilot-exchange';
 import type { ExchangeMarket } from './shared-pilot-exchange-market';
 import { cityClockLabel } from './shared-pilot-clock';
+import { CityLedger, LEDGER_SQL, LEDGER_TABLES, residentCash } from './shared-pilot-ledger';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 18;
-type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
+const SCHEMA_VERSION = 19;
+type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -80,7 +82,8 @@ const V5_TABLES = [...V3_TABLES, 'shared_pilot_profiles'].sort();
 const V6_TABLES = [...V5_TABLES, 'shared_pilot_cafe_orders'].sort();
 const V7_TABLES = [...V6_TABLES, 'shared_pilot_fishing'].sort();
 const V17_TABLES = [...V7_TABLES, 'shared_pilot_works_goals'].sort();
-const EXPECTED_TABLES = [...V17_TABLES, ...EXCHANGE_TABLES].sort();
+const V18_TABLES = [...V17_TABLES, ...EXCHANGE_TABLES].sort();
+const EXPECTED_TABLES = [...V18_TABLES, ...LEDGER_TABLES].sort();
 const PLACES_SQL = SHARED_PILOT_PLACE_IDS.map(id => `'${id}'`).join(',');
 const RESIDENT_IDS_SQL = SHARED_SIMULATION_RESIDENT_IDS.map(id => `'${id}'`).join(',');
 const createResidentsTable = (table: string) => `CREATE TABLE ${table} (
@@ -292,6 +295,7 @@ export class SharedPilotStore {
   private readonly coffee: CafeOrders;
   private readonly fishing: FishingVisits;
   private readonly exchange: ExchangeBook;
+  private readonly ledger: CityLedger;
   private transactionTime?: number;
 
   constructor(filename: string, private readonly clock: () => number) {
@@ -304,7 +308,8 @@ export class SharedPilotStore {
     this.db = new sqlite.DatabaseSync(file);
     this.coffee = new CafeOrders(this.db);
     this.fishing = new FishingVisits(this.db);
-    this.exchange = new ExchangeBook(this.db);
+    this.ledger = new CityLedger(this.db);
+    this.exchange = new ExchangeBook(this.db, this.ledger);
     try {
       // Reject unrelated DBs before setting WAL or running any schema changes.
       let migrateFrom: LegacySchema | undefined;
@@ -320,6 +325,7 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
         if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15 || version === 16 || version === 17) &&
           JSON.stringify(tables) === JSON.stringify(V17_TABLES)) migrateFrom = version;
+        if (application === APPLICATION_ID && version === 18 && JSON.stringify(tables) === JSON.stringify(V18_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
         }
@@ -360,12 +366,14 @@ export class SharedPilotStore {
         ${FISHING_TABLE}
         ${WORKS_GOALS_TABLE}
         ${EXCHANGE_SQL}
+        ${LEDGER_SQL}
       `);
       this.db.prepare('INSERT INTO shared_pilot_meta (id,logical_now) VALUES (1,?)').run(at);
       this.db.prepare('INSERT INTO shared_pilot_social (id,state) VALUES (1,?)').run(JSON.stringify(emptySocialState()));
       this.db.prepare('INSERT INTO shared_pilot_survey (id,state) VALUES (1,?)').run(JSON.stringify(emptySurveyState()));
       const insert = this.db.prepare('INSERT INTO shared_pilot_residents (id,place) VALUES (?,?)');
       for (const id of SHARED_PILOT_RESIDENT_IDS) insert.run(id, INITIAL_PLACES[id]);
+      this.openLedger(at);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -433,6 +441,9 @@ export class SharedPilotStore {
         this.db.exec(ADD_RECOVERY);
       }
       if (this.db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Shared pilot migration would leave broken references.');
+      this.db.exec(LEDGER_SQL);
+      const at = Number(this.db.prepare('SELECT logical_now FROM shared_pilot_meta WHERE id=1').get()?.logical_now);
+      this.openLedger(checkTime(at));
       this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}; COMMIT`);
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     finally { this.db.exec('PRAGMA foreign_keys=ON'); }
@@ -440,6 +451,16 @@ export class SharedPilotStore {
 
   private readSocial(): SocialState {
     return JSON.parse(String(this.db.prepare('SELECT state FROM shared_pilot_social WHERE id=1').get()?.state)) as SocialState;
+  }
+
+  private cashBalances() {
+    return new Map([...lifeCashBalances(this.readSocial().life, this.residentIds()), ...this.exchange.cashBalances()]);
+  }
+
+  private openLedger(at: number) {
+    const balances = this.cashBalances();
+    for (const [account, cents] of balances) this.ledger.move(null, account, cents, at, 'opening_balance');
+    this.ledger.verify(balances);
   }
 
   private saveSocial(state: SocialState) {
@@ -473,6 +494,7 @@ export class SharedPilotStore {
       const hobbies = life.hobbies ??= emptyHobbies();
       for (const npc of added) {
         registerLifeResident(life, npc.id, at);
+        this.ledger.move(null, residentCash(npc.id), STARTER_TICKETS * 100, at, 'resident_start');
         life.careers[npc.id]!.jobId = npc.job;
         const routine = residentRoutine(life, npc.id);
         routine.enabled = true;
@@ -523,8 +545,10 @@ export class SharedPilotStore {
       this.db.prepare('UPDATE shared_pilot_meta SET logical_now=? WHERE id=1').run(at);
       this.db.exec('SAVEPOINT pilot_work');
       this.transactionTime = at;
+      const ledgerRevision = this.ledger.revision;
       try {
         const result = work(at);
+        if (this.ledger.revision !== ledgerRevision) this.ledger.verify(this.cashBalances());
         this.db.exec('RELEASE pilot_work; COMMIT');
         closed = true;
         return result;
@@ -596,10 +620,10 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const balance = social.life?.tickets?.[id] ?? STARTER_TICKETS;
       try {
-        const delta = this.exchange.command(id, command, balance, source);
+        const delta = this.exchange.command(id, command, balance, source, at);
         if (delta !== 0) {
           const life = social.life ??= emptyLife();
-          (life.tickets ??= {})[id] = balance + delta;
+          changeLifeBalance(life, id, delta);
           recordRoutine(residentRoutine(life, id), at, delta > 0 ? '从交易账户转回生活券' : '划入生活券到交易账户', { ticketChange: delta });
           this.saveSocial(social);
         }
@@ -634,7 +658,8 @@ export class SharedPilotStore {
       if (!residentId) throw new SharedPilotError('CONFLICT', '本机共享城市名额已满，请返回城市查看。');
       this.assertResident(residentId);
       this.settle(at);
-      this.db.prepare('INSERT OR IGNORE INTO shared_pilot_residents (id,place) VALUES (?,?)').run(residentId, 'plaza');
+      const inserted = this.db.prepare('INSERT OR IGNORE INTO shared_pilot_residents (id,place) VALUES (?,?)').run(residentId, 'plaza');
+      if (inserted.changes) this.ledger.move(null, residentCash(residentId), STARTER_TICKETS * 100, at, 'resident_start');
       const social = this.readSocial();
       social.requests[residentId] ??= {};
       const survey = this.readSurvey();
@@ -758,12 +783,12 @@ export class SharedPilotStore {
       })) hobbyChanged = true;
     }
     const meetingChanged = advanceSocial(social, at, residents);
-    const lifeChanged = social.life && advanceLife(social.life, at, (who, where, since) => {
+    const lifeChanged = social.life && advanceLife(this.ledger, social.life, at, (who, where, since) => {
       const move = this.lastMove(who);
       if (!move || move.completed_at === null || move.started_at < since || move.destination !== where) return;
       const target = toWalk(move).points.at(-1);
       return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
-    }, (who, tripId) => this.completedTripAt(who, tripId), tickets => this.exchange.payWage(tickets));
+    }, (who, tripId) => this.completedTripAt(who, tripId), (who, tickets, endsAt) => this.exchange.payWage(who, tickets, endsAt));
     const restChanged = advanceRests(social.life?.routines, at);
     if (meetingChanged || lifeChanged || hobbyChanged || restChanged || needsChanged) this.saveSocial(social);
     const survey = this.readSurvey();
@@ -1682,7 +1707,7 @@ export class SharedPilotStore {
       try {
         const life = social.life ??= emptyLife();
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
-        const receipt = performLife(life, actor, request, at, context, {
+        const receipt = performLife(this.ledger, life, actor, request, at, context, {
           newId: randomUUID,
           mealTrip: label => moveToCafe(actor, label),
           stallTrip: (side, site) => {

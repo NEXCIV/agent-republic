@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { SharedPilotStore } from '../src/lib/shared-pilot-store';
+import { CityLedger, residentCash } from '../src/lib/shared-pilot-ledger';
 
 function pilot() {
   const directory = mkdtempSync(join(tmpdir(), 'nexciv-living-costs-'));
@@ -26,9 +27,15 @@ function pilot() {
     setSavedBalance(tickets: number) {
       const db = new DatabaseSync(file);
       try {
+        db.exec('BEGIN');
+        const wallet = residentCash('01');
+        const previous = db.prepare('SELECT cents FROM shared_pilot_ledger_balances WHERE account=?').get(wallet);
+        const delta = tickets * 100 - Number(previous?.cents ?? 0);
+        new CityLedger(db).move(delta < 0 ? wallet : null, delta < 0 ? null : wallet, Math.abs(delta), now, 'fixture_balance');
         const update = db.prepare(`UPDATE shared_pilot_social SET state=json_set(state, '$.life.tickets."01"', ?)
           WHERE id=1 AND json_type(state, '$.life.careers')='object'`).run(tickets);
         expect(update.changes).toBe(1);
+        db.exec('COMMIT');
       } finally { db.close(); }
     },
     reopen: () => { store.close(); store = new SharedPilotStore(file, () => now); },

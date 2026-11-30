@@ -1,6 +1,7 @@
 import { SHARED_PILOT_PROVENANCE, sharedPilotMoveRequestSchema, type SharedPilotPlaceId, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
 import { CITY_HOUR_MS, nextCityWorkDay, nextCityWorkStart, shortLifeFixture } from './shared-pilot-clock';
+import { coverEscrow, rentEscrow, residentCash, salesEscrow, type CityLedger } from './shared-pilot-ledger';
 import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { SHARED_CITY_PLACES as CITY_PLACES, type CityDestination } from './city-movement';
@@ -207,6 +208,31 @@ function balanceOf(life: LifeState, resident: Resident) {
   return life.tickets?.[resident] ?? STARTER_TICKETS;
 }
 
+export function lifeCashBalances(life: LifeState | undefined, residents: readonly Resident[]) {
+  const balances = new Map(residents.map(id => [residentCash(id), (life?.tickets?.[id] ?? STARTER_TICKETS) * 100]));
+  for (const id of residents) {
+    const reserved = life?.goals?.[id]?.rent.reserved ?? 0;
+    if (reserved) balances.set(rentEscrow(id), reserved * 100);
+  }
+  for (const stall of activeStalls(life?.breakfast)) {
+    if (stall.deferredRevenue) balances.set(salesEscrow(stall.id), stall.revenue * 100);
+    if (stall.cover?.stage === 'offered' || coverAssigned(stall.cover)) balances.set(coverEscrow(stall.id), stall.cover.wage * 100);
+  }
+  return balances;
+}
+
+export function changeLifeBalance(life: LifeState, resident: Resident, delta: number) {
+  (life.tickets ??= {})[resident] = balanceOf(life, resident) + delta;
+}
+
+function postLifeCash(ledger: CityLedger, life: LifeState, resident: Resident, delta: number, other: string | null,
+  at: number, reason: string, ref?: string) {
+  if (!delta) return;
+  const wallet = residentCash(resident);
+  ledger.move(delta < 0 ? wallet : other, delta < 0 ? other : wallet, Math.abs(delta) * 100, at, reason, ref);
+  changeLifeBalance(life, resident, delta);
+}
+
 export function residentRoutine(life: LifeState, who: Resident) {
   return (life.routines ??= {})[who] ??= newRoutine();
 }
@@ -224,12 +250,12 @@ function eatMeal(life: LifeState, actor: Resident, at: number, item: MarketFood,
 
 export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
 
-function serveMeal(life: LifeState, who: Resident, meal: MealId, at: number, bill: number, occasion?: string) {
+function serveMeal(ledger: CityLedger, life: LifeState, who: Resident, meal: MealId, at: number, bill: number, ref: string, occasion?: string) {
   const food = MEALS[meal];
   const routine = residentRoutine(life, who);
   const text = occasion ? occasion + ' · ' + food.label : '在咖啡街吃了' + food.label;
   const hungerChange = -relieveHunger(routine, at, food.satiety);
-  (life.tickets ??= {})[who] = balanceOf(life, who) - bill;
+  postLifeCash(ledger, life, who, -bill, null, at, 'meal', ref);
   recordRoutine(routine, at, text, { ticketChange: -bill, energyChange: food.energy, hungerChange });
   if (occasion || meal === 'supper') setMood(routine, at, 'pleased', text);
 }
@@ -306,12 +332,12 @@ function log(life: LifeState, event: Omit<LifeEvent, 'provenance' | 'id'>) {
     .sort((a, b) => a.happenedAt - b.happenedAt).slice(-30);
 }
 
-function releaseCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number, stage: 'expired' | 'cancelled' | 'declined') {
+function releaseCover(ledger: CityLedger, life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number, stage: 'expired' | 'cancelled' | 'declined') {
   const cover = stall.cover;
   if (!cover || cover.stage === 'expired' || cover.stage === 'cancelled' || cover.stage === 'declined') return;
   const { id, wage, seconds, expiresAt, attempt, target } = cover;
   const helper = coverAssigned(cover) ? cover.helper : target;
-  (life.tickets ??= {})[stall.seller] = balanceOf(life, stall.seller) + wage;
+  postLifeCash(ledger, life, stall.seller, wage, coverEscrow(stall.id), at, 'cover_refund', id);
   const results = market.coverResults ??= {};
   results[stall.seller] = { role: 'owner', status: stage, wage, at, partner: helper, site: stall.site };
   if (helper) results[helper] = { role: 'helper', status: stage, wage, at, partner: stall.seller, site: stall.site };
@@ -321,18 +347,18 @@ function releaseCover(life: LifeState, market: BreakfastMarket, stall: ActiveSta
   stall.cover = { id, wage, seconds, expiresAt, attempt, stage, target };
 }
 
-function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number,
+function advanceBreakfastCover(ledger: CityLedger, life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number,
   tripArrival?: (who: Resident, tripId: string) => number | undefined) {
   const cover = stall.cover;
   if (!cover) return false;
   if (cover.stage === 'offered' && at >= cover.expiresAt) {
-    releaseCover(life, market, stall, cover.expiresAt, 'expired');
+    releaseCover(ledger, life, market, stall, cover.expiresAt, 'expired');
     return true;
   }
   let changed = false;
   if (cover.stage === 'travelling' && at >= cover.arrivesAt) {
     if (tripArrival?.(cover.helper, cover.tripId) !== cover.arrivesAt) {
-      releaseCover(life, market, stall, cover.arrivesAt, 'expired');
+      releaseCover(ledger, life, market, stall, cover.arrivesAt, 'expired');
       return true;
     }
     cover.stage = 'covering';
@@ -343,7 +369,7 @@ function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: 
   }
   if (cover.stage === 'covering' && at >= cover.endsAt) {
     const { helper, wage, endsAt } = cover;
-    (life.tickets ??= {})[helper] = balanceOf(life, helper) + wage;
+    postLifeCash(ledger, life, helper, wage, coverEscrow(stall.id), endsAt, 'cover_wage', cover.id);
     stall.wages = (stall.wages ?? 0) + wage;
     const results = market.coverResults ??= {};
     results[helper] = { role: 'helper', status: 'completed', wage, at: endsAt, partner: stall.seller, site: stall.site };
@@ -358,7 +384,7 @@ function advanceBreakfastCover(life: LifeState, market: BreakfastMarket, stall: 
   return changed;
 }
 
-function settleBreakfastStall(life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number) {
+function settleBreakfastStall(ledger: CityLedger, life: LifeState, market: BreakfastMarket, stall: ActiveStall, at: number) {
   const report = closeStall(market, stall, at);
   if (!stall.deferredRevenue || !report.revenue) return;
   const goal = life.goals?.[stall.seller];
@@ -366,14 +392,16 @@ function settleBreakfastStall(life: LifeState, market: BreakfastMarket, stall: A
     ? Math.min(maxRentReserve() - goal.rent.reserved, Math.max(0, report.balance)) : 0;
   if (goal) goal.rent.reserved += saved;
   const proceeds = report.revenue - saved;
-  (life.tickets ??= {})[stall.seller] = balanceOf(life, stall.seller) + proceeds;
+  ledger.move(salesEscrow(stall.id), rentEscrow(stall.seller), saved * 100, at, 'rent_reserve', stall.id);
+  postLifeCash(ledger, life, stall.seller, proceeds, salesEscrow(stall.id), at, 'stall_proceeds', stall.id);
   const label = STALL_LABELS[stall.site ?? 'market'];
   recordRoutine(residentRoutine(life, stall.seller), at, saved
     ? label + '营业款已结算，留出 ' + saved + ' 张租金' : label + '营业款已结算', { ticketChange: proceeds });
 }
 
-export function advanceLife(life: LifeState, at: number, arrival: Parameters<typeof settlePlans>[2],
-  tripArrival?: (who: Resident, tripId: string) => number | undefined, payPublicWage?: (tickets: number) => void) {
+export function advanceLife(ledger: CityLedger, life: LifeState, at: number, arrival: Parameters<typeof settlePlans>[2],
+  tripArrival: (who: Resident, tripId: string) => number | undefined,
+  payPublicWage: (who: Resident, tickets: number, at: number) => void) {
   let changed = settlePlans(life.dialogues, at, arrival, (plan, at) => {
     log(life, { kind: 'PLAN_FULFILLED', residentId: plan.from, target: plan.to, happenedAt: at,
       text: `${plan.from} 和 ${plan.to} 都已抵达${CITY_PLACES[plan.place]}，完成了两人的约定。` });
@@ -386,17 +414,17 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     if (at < order.arrivesAt) continue;
     const price = order.price ?? (order.meal === 'supper' ? 6 : mealPrice(order.meal));
     if (tripArrival?.(who, order.tripId) === order.arrivesAt && balanceOf(life, who) >= price) {
-      serveMeal(life, who, order.meal, order.arrivesAt, price);
+      serveMeal(ledger, life, who, order.meal, order.arrivesAt, price, order.tripId);
     } else recordRoutine(residentRoutine(life, who), order.arrivesAt, '用餐取消 · 未扣券');
     delete life.dining![who];
     changed = true;
   }
   const breakfast = life.breakfast;
   if (breakfast) for (const stall of activeStalls(breakfast)) {
-    if (advanceBreakfastCover(life, breakfast, stall, at, tripArrival)) changed = true;
+    if (advanceBreakfastCover(ledger, life, breakfast, stall, at, tripArrival)) changed = true;
     if (at >= stall.closesAt) {
-      releaseCover(life, breakfast, stall, stall.closesAt, 'expired');
-      settleBreakfastStall(life, breakfast, stall, stall.closesAt);
+      releaseCover(ledger, life, breakfast, stall, stall.closesAt, 'expired');
+      settleBreakfastStall(ledger, life, breakfast, stall, stall.closesAt);
       recordRoutine(residentRoutine(life, stall.seller), stall.closesAt, STALL_LABELS[stall.site ?? 'market'] + '营业结束');
       changed = true;
     } else if (!stall.arrived && tripArrival?.(stall.seller, stall.tripId) === stall.opensAt) {
@@ -433,7 +461,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
       delivery.stage = 'delivered';
       delivery.finishedAt = arrivalAt;
       receiveFoodDelivery(life.workplaces ??= {}, delivery.item);
-      (life.tickets ??= {})[id] = balanceOf(life, id) + DELIVERY_PAY;
+      postLifeCash(ledger, life, id, DELIVERY_PAY, null, arrivalAt, 'delivery', delivery.id);
       recordRoutine(residentRoutine(life, id), arrivalAt, '送达一箱' + label, { ticketChange: DELIVERY_PAY, energyChange: -DELIVERY_ENERGY });
       log(life, { residentId: id, happenedAt: arrivalAt, kind: 'SUPPLY_DELIVERED', text: id + ' 号给市集后仓送来一箱' + label + '。' });
       changed = true;
@@ -472,8 +500,8 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     const routine = residentRoutine(life, id);
     routine.nextWorkAt = shortLifeFixture() ? shift.endsAt + SHIFT_INTERVAL_MS : workStart(shift.endsAt, career.readyAt);
     const wage = (shift.wage ?? LEGACY_SHIFT_WAGE) + (tasks > 0 ? WORK_BONUS : 0);
-    (life.tickets ??= {})[id] = balanceOf(life, id) + wage;
-    payPublicWage?.(wage);
+    payPublicWage(id, wage, shift.endsAt);
+    changeLifeBalance(life, id, wage);
     recordRoutine(routine, shift.endsAt, '结束' + CITY_JOBS[shift.jobId].title + '的班次', {
       energyChange: ENERGY_CHANGE.shift, ticketChange: wage,
       reason: tasks > 0 ? '班次工资与当班工作奖金' : '班次工资',
@@ -497,8 +525,8 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
         changed = true;
         continue;
       }
-      serveMeal(life, offer.from, meal, offer.meetAt, bill, '和 ' + offer.to + ' 号' + occasion);
-      serveMeal(life, offer.to, meal, offer.meetAt, 0, '受 ' + offer.from + ' 号邀请' + occasion);
+      serveMeal(ledger, life, offer.from, meal, offer.meetAt, bill, offer.id, '和 ' + offer.to + ' 号' + occasion);
+      serveMeal(ledger, life, offer.to, meal, offer.meetAt, 0, offer.id, '受 ' + offer.from + ' 号邀请' + occasion);
     }
     offer.status = 'accepted';
     changeRelationship(life, offer.from, offer.to, offer.verb);
@@ -612,7 +640,8 @@ const ordinaryReceiptActions = new Set<LifeAction['action']>([
   'restHere', 'setRoutine', 'setStallAuto', 'setSocialStyle', 'setHobby', 'setHomePhoto',
 ]);
 
-export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput, reason?: string) {
+export function performLife(ledger: CityLedger, life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext,
+  effects: Effects, input?: WorkplaceInput, reason?: string) {
   const receipts = life.receipts[actor] ??= {};
   const cutoff = at - ORDINARY_RECEIPT_TTL_MS;
   for (const [id, { receipt }] of Object.entries(receipts)) {
@@ -632,7 +661,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       const goal = (life.goals ??= {})[actor] ??= newGoalRecord();
       if (action.goal !== 'rent' && goal.rent.reserved) {
         const released = goal.rent.reserved;
-        (life.tickets ??= {})[actor] = balanceOf(life, actor) + released;
+        postLifeCash(ledger, life, actor, released, rentEscrow(actor), at, 'rent_reserve_refund', action.requestId);
         goal.rent.reserved = 0;
         recordRoutine(residentRoutine(life, actor), at, '已将预留租金转回余额', { ticketChange: released });
       }
@@ -658,7 +687,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       const cost = quantity * STALL_COST[item];
       const workplace = life.workplaces ??= {};
       (workplace.foodReserve ??= {})[item] = foodReserve(workplace, item) - quantity;
-      (life.tickets ??= {})[actor] = balanceOf(life, actor) - cost;
+      postLifeCash(ledger, life, actor, -cost, null, at, 'stall_stock', action.requestId);
       const goal = life.goals?.[actor];
       startStall(life.breakfast ??= {}, { id: effects.newId(), seller: actor, tripId, opensAt: arrivesAt,
         closesAt: arrivesAt + minutes * 60_000, arrived: false, revision: 1, site, item,
@@ -680,7 +709,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         throw new LifeActionError('CONFLICT', '请确认摊位营业、剩余时间和预留工钱。');
       }
       const adjustment = (pending?.wage ?? 0) - action.wage;
-      (life.tickets ??= {})[actor] = balanceOf(life, actor) + adjustment;
+      postLifeCash(ledger, life, actor, adjustment, coverEscrow(stall.id), at, 'cover_reserve', action.requestId);
       stall.cover = { id: effects.newId(), stage: 'offered', wage: action.wage, seconds: action.seconds,
         expiresAt: Math.min(at + COVER_WAIT_MS, stall.closesAt - action.seconds * 1000),
         attempt: pending?.attempt ?? (stall.cover?.attempt ?? 0) + 1, target: action.target };
@@ -694,7 +723,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (!stall || cancel?.offerId !== action.offerId || cancel.stallId !== action.stallId) {
         throw new LifeActionError('CONFLICT', '该委托已更新或已有帮工接班。');
       }
-      releaseCover(life, life.breakfast!, stall, at, 'cancelled');
+      releaseCover(ledger, life, life.breakfast!, stall, at, 'cancelled');
       break;
     }
     case 'declineStallCover': {
@@ -703,7 +732,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (!stall || decline?.stallId !== action.stallId || decline.offerId !== action.offerId) {
         throw new LifeActionError('CONFLICT', '这条邀请已变化，或没有发给你。');
       }
-      releaseCover(life, life.breakfast!, stall, at, 'declined');
+      releaseCover(ledger, life, life.breakfast!, stall, at, 'declined');
       recordRoutine(residentRoutine(life, actor), at, '婉拒早餐摊代班邀请', { reason });
       break;
     }
@@ -732,8 +761,8 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         recordRoutine(residentRoutine(life, actor), at, MARKET_ITEMS[stall.item ?? 'bread'].label + '改为 ' + action.price + ' 张生活券');
       } else {
         if (coverAssigned(stall.cover)) throw new LifeActionError('CONFLICT', '已有居民接班，代班结束后将自动收摊。');
-        releaseCover(life, life.breakfast!, stall, at, 'cancelled');
-        settleBreakfastStall(life, life.breakfast!, stall, at);
+        releaseCover(ledger, life, life.breakfast!, stall, at, 'cancelled');
+        settleBreakfastStall(ledger, life, life.breakfast!, stall, at);
         recordRoutine(residentRoutine(life, actor), at, '收起' + STALL_LABELS[stall.site ?? 'market'], { reason });
       }
       break;
@@ -754,9 +783,9 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         recordRoutine(residentRoutine(life, actor), at, '前往' + STALL_LABELS[site], { reason });
         break;
       }
-      const tickets = life.tickets ??= {};
-      tickets[actor] = balanceOf(life, actor) - stall.price;
-      if (!stall.deferredRevenue) tickets[stall.seller] = balanceOf(life, stall.seller) + stall.price;
+      const receiver = stall.deferredRevenue ? salesEscrow(stall.id) : residentCash(stall.seller);
+      postLifeCash(ledger, life, actor, -stall.price, receiver, at, 'stall_sale', action.requestId);
+      if (!stall.deferredRevenue) changeLifeBalance(life, stall.seller, stall.price);
       stall.stock--;
       stall.revenue += stall.price;
       stall.revision++;
@@ -789,7 +818,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (selection.residence !== action.homeId) effects.homeTrip(action.homeId, '搬入' + home.label);
       if (action.action === 'buyHome') {
         (state.owned ??= []).push(action.homeId);
-        (life.tickets ??= {})[actor] = balanceOf(life, actor) - home.price;
+        postLifeCash(ledger, life, actor, -home.price, null, at, 'home', action.requestId);
         recordRoutine(residentRoutine(life, actor), at, '买下' + home.label, { ticketChange: -home.price });
       } else recordRoutine(residentRoutine(life, actor), at, '搬回' + home.label);
       delete state.lease;
@@ -811,11 +840,12 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       const goal = life.goals?.[actor];
       if (goal?.current === 'rent' && !goal.rent.paid && goal.rent.reserved >= option.rent) {
         const released = goal.rent.reserved - option.rent;
-        (life.tickets ??= {})[actor] = balanceOf(life, actor) + released;
+        ledger.move(rentEscrow(actor), null, option.rent * 100, at, 'rent', action.requestId);
+        postLifeCash(ledger, life, actor, released, rentEscrow(actor), at, 'rent_reserve_refund', action.requestId);
         goal.rent = { reserved: 0, paid: { homeId: action.homeId, amount: option.rent, at } };
         recordRoutine(residentRoutine(life, actor), at, verb + option.label, { ticketChange: released || undefined, reason: '用经营盈利支付租金' });
       } else {
-        (life.tickets ??= {})[actor] = balanceOf(life, actor) - option.rent;
+        postLifeCash(ledger, life, actor, -option.rent, null, at, 'rent', action.requestId);
         recordRoutine(residentRoutine(life, actor), at, verb + option.label, { ticketChange: -option.rent, reason });
       }
       break;
@@ -886,7 +916,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         const balance = balanceOf(life, actor);
         if (balance < price) throw new LifeActionError('CONFLICT', '生活券不足，可以改买或离开。');
         if (!takeFood(life.workplaces ??= {}, visit.item)) throw new LifeActionError('CONFLICT', '这一份已经被领取。');
-        (life.tickets ??= {})[actor] = balance - price;
+        postLifeCash(ledger, life, actor, -price, null, at, 'market_food', action.requestId);
         const meal = eatMeal(life, actor, at, visit.item, (price ? '买了' : '领取并吃了') + label, price, reason);
         visit.paid = price;
         visit.recovered = meal.recovered;

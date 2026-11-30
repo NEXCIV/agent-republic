@@ -3,6 +3,7 @@ import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
 import { EXCHANGE_ASSETS, EXCHANGE_SYMBOLS, type ExchangeSymbol } from './shared-pilot-exchange-assets';
 import { unitPriceCents, type Candle, type ExchangeMarket } from './shared-pilot-exchange-market';
+import { exchangeCash, EXCHANGE_POOL, residentCash, WAGE_FUND, type CityLedger } from './shared-pilot-ledger';
 
 export const EXCHANGE_TABLES = ['shared_pilot_exchange_accounts', 'shared_pilot_exchange_log', 'shared_pilot_exchange_fund'];
 export const EXCHANGE_SQL = `
@@ -97,7 +98,7 @@ function decide(account: Account, symbol: ExchangeSymbol, bars: Candle[], lifeTi
 
 /** All mutations are called from the shared city's SQLite transaction. */
 export class ExchangeBook {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync, private readonly ledger: CityLedger) {}
 
   private account(id: Resident): Account {
     const row = this.db.prepare('SELECT state FROM shared_pilot_exchange_accounts WHERE resident_id=?').get(id);
@@ -113,7 +114,7 @@ export class ExchangeBook {
     return { accepted: true, account: accountSummary(this.account(id), lifeTickets) };
   }
 
-  command(id: Resident, command: ExchangeAction, lifeTickets: number, source: ExchangeMarket['source']) {
+  command(id: Resident, command: ExchangeAction, lifeTickets: number, source: ExchangeMarket['source'], at: number) {
     const payload = JSON.stringify(command);
     const existing = this.db.prepare('SELECT payload FROM shared_pilot_exchange_log WHERE resident_id=? AND request_id=?').get(id, command.requestId);
     if (existing) {
@@ -137,6 +138,8 @@ export class ExchangeBook {
       if (!depositing && account.cashCents < command.tickets * 100) throw new ExchangeConflict('可转回的生活券不足。');
       change = depositing ? -command.tickets : command.tickets;
       account.cashCents -= change * 100;
+      this.ledger.move(depositing ? residentCash(id) : exchangeCash(id), depositing ? exchangeCash(id) : residentCash(id),
+        command.tickets * 100, at, depositing ? 'exchange_deposit' : 'exchange_withdrawal', command.requestId);
     }
     this.db.prepare('UPDATE shared_pilot_exchange_fund SET source=? WHERE id=1 AND source IS NULL').run(source);
     this.db.prepare('INSERT INTO shared_pilot_exchange_log(resident_id, request_id, payload) VALUES (?,?,?)').run(id, command.requestId, payload);
@@ -150,9 +153,23 @@ export class ExchangeBook {
       poolCents: Number(row.pool), source: row.source as ExchangeMarket['source'] | null };
   }
 
-  payWage(tickets: number) {
-    this.db.prepare(`UPDATE shared_pilot_exchange_fund SET wages=wages+MIN(reserve,?),reserve=MAX(0,reserve-?)
-      WHERE id=1 AND source IS NOT NULL AND reserve>0`).run(tickets * 100, tickets * 100);
+  cashBalances() {
+    const fund = this.fund();
+    const balances = new Map([[WAGE_FUND, fund.balanceCents], [EXCHANGE_POOL, fund.poolCents]]);
+    for (const row of this.db.prepare('SELECT resident_id,state FROM shared_pilot_exchange_accounts').all()) {
+      const { cashCents } = JSON.parse(String(row.state)) as Account;
+      balances.set(exchangeCash(String(row.resident_id)), cashCents);
+    }
+    return balances;
+  }
+
+  payWage(resident: Resident, tickets: number, at: number) {
+    const cents = tickets * 100;
+    const funded = Math.min(this.fund().balanceCents, cents);
+    const ref = `${resident}:${at}`;
+    this.ledger.move(WAGE_FUND, residentCash(resident), funded, at, 'shift_wage_fund', ref);
+    this.ledger.move(null, residentCash(resident), cents - funded, at, 'shift_wage_issue', ref);
+    this.db.prepare('UPDATE shared_pilot_exchange_fund SET wages=wages+?,reserve=reserve-? WHERE id=1').run(funded, funded);
   }
 
   private fill(id: Resident, account: Account, pending: Pending, quote: Candle, market: ExchangeMarket, at: number) {
@@ -165,8 +182,8 @@ export class ExchangeBook {
       : Math.min(position?.quantity ?? 0, Math.floor(pending.limitCents * QUANTITY_UNIT / unit));
     const grossCents = valueOf(quantity, unit);
     const feeCents = feeOf(grossCents);
-    if (quantity <= 0 || grossCents <= 0 || (side === 'buy' && grossCents + feeCents > limit)
-      || (side === 'sell' && this.fund().poolCents < grossCents)) return false;
+    if (quantity <= 0 || grossCents <= 0 || (side === 'buy' && grossCents + feeCents > limit)) return false;
+    const shortfall = side === 'sell' ? Math.max(0, grossCents - this.fund().poolCents) : 0;
     let pnlCents: number | undefined;
     if (side === 'buy') {
       account.cashCents -= grossCents + feeCents;
@@ -181,11 +198,21 @@ export class ExchangeBook {
       if (position.quantity === quantity) delete account.positions[symbol];
       else account.positions[symbol] = { quantity: position.quantity - quantity, costCents: position.costCents - cost };
     }
-    this.db.prepare('UPDATE shared_pilot_exchange_fund SET fees=fees+?,reserve=reserve+?,pool=pool+? WHERE id=1')
-      .run(feeCents, feeCents, side === 'buy' ? grossCents : -grossCents);
-    this.db.prepare('INSERT INTO shared_pilot_exchange_log(resident_id,payload) VALUES (?,?)').run(id,
+    const trade = this.db.prepare('INSERT INTO shared_pilot_exchange_log(resident_id,payload) VALUES (?,?)').run(id,
       JSON.stringify({ ...pending, observedAt: pending.quoteAt, fillAt: at, fillQuoteAt: quote.at, fillPrice: quote.close,
         quantity, grossCents, feeCents, pnlCents, context: market.bars[symbol].slice(-24) }));
+    const ref = String(trade.lastInsertRowid);
+    const wallet = exchangeCash(id);
+    if (side === 'buy') {
+      this.ledger.move(wallet, EXCHANGE_POOL, grossCents, at, 'exchange_buy', ref);
+      this.ledger.move(wallet, WAGE_FUND, feeCents, at, 'exchange_fee', ref);
+    } else {
+      this.ledger.move(null, EXCHANGE_POOL, shortfall, at, 'exchange_settlement_issue', ref);
+      this.ledger.move(EXCHANGE_POOL, wallet, grossCents - feeCents, at, 'exchange_sell', ref);
+      this.ledger.move(EXCHANGE_POOL, WAGE_FUND, feeCents, at, 'exchange_fee', ref);
+    }
+    this.db.prepare('UPDATE shared_pilot_exchange_fund SET fees=fees+?,reserve=reserve+?,pool=pool+? WHERE id=1')
+      .run(feeCents, feeCents, side === 'buy' ? grossCents : shortfall - grossCents);
     return true;
   }
 
