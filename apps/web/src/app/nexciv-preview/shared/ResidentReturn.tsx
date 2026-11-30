@@ -36,7 +36,8 @@ export function ResidentReturn({ actor, residentKey, own, at, names, onAlbum, on
       : '和' + names[peer] + '的「' + label + '」邀约' + (plan.status === 'declined' ? '已婉拒' : '已错过');
   } else if (result) {
     peer = result.peer;
-    notification = (peer ? '和' + names[peer] + '一起完成了' : '完成了') + '「' + result.label + '」';
+    const companion = peer ? '和' + names[peer] + '一起' : result.npc ? '和阿榆一起' : '';
+    notification = companion + (result.hobby === 'photo' ? '在「' + result.label + '」拍了一张明信片' : '完成了「' + result.label + '」');
     opensAlbum = result.hobby === 'photo';
   } else if (photo) {
     peer = photo.peer;
