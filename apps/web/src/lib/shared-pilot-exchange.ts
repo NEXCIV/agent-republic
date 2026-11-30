@@ -43,6 +43,12 @@ type Account = {
   cashCents: number; policy: Policy; positions: Partial<Record<ExchangeSymbol, Position>>;
   pending?: Pending; decision?: Decision; lastQuoteAt?: number; realizedCents?: number;
 };
+function accountSummary(account: Account, lifeTickets: number) {
+  return { lifeTickets, cashCents: account.cashCents, policy: account.policy, realizedCents: account.realizedCents ?? 0,
+    decision: account.decision ?? null, pending: Boolean(account.pending) };
+}
+
+export type ExchangeReceipt = { accepted: true; account: ReturnType<typeof accountSummary> };
 const QUANTITY_UNIT = 1_000_000;
 const MIN_BUY_CENTS = 100;
 const empty = (): Account => ({ cashCents: 0, policy: { enabled: false, symbol: 'BTC', strategy: 'balanced', reserve: 4, perTrade: 2, maxPosition: 6 }, positions: {} });
@@ -101,6 +107,10 @@ export class ExchangeBook {
   private save(id: Resident, account: Account) {
     this.db.prepare(`INSERT INTO shared_pilot_exchange_accounts VALUES (?,?,?)
       ON CONFLICT(resident_id) DO UPDATE SET enabled=excluded.enabled,state=excluded.state`).run(id, Number(account.policy.enabled), JSON.stringify(account));
+  }
+
+  receipt(id: Resident, lifeTickets: number): ExchangeReceipt {
+    return { accepted: true, account: accountSummary(this.account(id), lifeTickets) };
   }
 
   command(id: Resident, command: ExchangeAction, lifeTickets: number, source: ExchangeMarket['source']) {
@@ -230,8 +240,8 @@ export class ExchangeBook {
       return [{ symbol, ...position, valueCents }];
     });
     const items = trades.slice(0, 20).map(row => ({ ...JSON.parse(String(row.payload)), id: Number(row.seq) } as ExchangeTrade));
-    return { market, fund, sourceMismatch, account: { lifeTickets, cashCents: account.cashCents, policy: account.policy, realizedCents: account.realizedCents ?? 0,
-      decision: account.decision, pending: Boolean(account.pending), positions, trades: items, nextBefore: trades.length > 20 ? items.at(-1)!.id : null } };
+    return { market, fund, sourceMismatch, account: { ...accountSummary(account, lifeTickets), positions, trades: items,
+      nextBefore: trades.length > 20 ? items.at(-1)!.id : null } };
   }
 }
 

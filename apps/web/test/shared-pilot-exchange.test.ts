@@ -73,13 +73,19 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simul
     expect((await send(transfer, alice, 'https://example.org')).status).toBe(403);
     expect((await send({ ...transfer, residentId: '02' }, alice)).status).toBe(400);
     expect((await send({ ...transfer, tickets: 13 }, alice)).status).toBe(409);
-    expect((await send(transfer, alice)).status).toBe(200);
-    expect((await send(transfer, alice)).status).toBe(200);
+    const receipt = await send(transfer, alice);
+    expect(receipt.status).toBe(200);
+    await expect(receipt.json()).resolves.toMatchObject({ accepted: true, account: { cashCents: 600, lifeTickets: 6 } });
+    const retry = await send(transfer, alice);
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toMatchObject({ accepted: true, account: { cashCents: 600, lifeTickets: 6 } });
     expect((await send({ ...transfer, tickets: 5 }, alice)).status).toBe(409);
     expect((await read(alice)).account).toMatchObject({ cashCents: 600, lifeTickets: 6 });
     const policy = { action: 'exchangePolicy', requestId: randomUUID(), enabled: true, strategy: 'balanced', symbol: 'BTC', reserve: 4, perTrade: 3, maxPosition: 6 };
     expect((await send({ ...policy, symbol: 'UNKNOWN' }, alice)).status).toBe(400);
-    expect((await send(policy, alice)).status).toBe(200);
+    const saved = await send(policy, alice);
+    expect(saved.status).toBe(200);
+    await expect(saved.json()).resolves.toMatchObject({ account: { policy: { enabled: true, symbol: 'BTC' }, pending: false } });
     for (let step = 0; step < 75; step++) {
       now += 8_000;
       engine.nexcivSharedPilot?.runtime.tick();

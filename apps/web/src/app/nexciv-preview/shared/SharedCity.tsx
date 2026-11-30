@@ -128,7 +128,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
     setSelection(item);
     setPanel(exchange ? 'exchange' : 'directory');
     world.current?.select(exchange ? null : item);
-    if (item?.kind === 'person' || (item?.kind === 'building' && (exchange || fromMap))) {
+    if (item?.kind === 'person' || (item?.kind === 'building' && fromMap && !exchange)) {
       freeCamera();
       setFocusedBuilding(item.id);
       world.current?.focus(item);
@@ -162,10 +162,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
     if (panel === 'directory') explorerHeading.current?.focus({ preventScroll: true });
   }, [panel, selection]);
 
-  useEffect(() => { world.current?.setViewportOffset(panel === 'exchange' ? .245 : 0); }, [panel, scene]);
-
   useEffect(() => {
-    if (!panel) return;
+    if (!panel || panel === 'exchange') return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) closeExplorer();
     };
@@ -351,7 +349,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   }
   const canFollowOwn = ownResident && live3d && reports[ownResident] && reports[ownResident]?.status !== 'unavailable';
   return <div className={base.page}>
-    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} data-exchange-open={panel === 'exchange'} aria-label="共享城市观察">
+    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} aria-label="共享城市观察">
       {/* The existing original city render provides the loading and 2D fallback. */}
       <img className={base.poster} src="/nexciv-walk/city-dusk.webp" alt="湖畔城区俯视图" />
       <div ref={viewport} className={base.viewport} data-live={live3d} data-overview={overview} data-camera-mode={view} aria-hidden={!live3d || showLoading} inert={!live3d || showLoading} />

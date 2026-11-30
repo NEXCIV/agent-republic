@@ -601,7 +601,7 @@ export class SharedPilotStore {
           recordRoutine(residentRoutine(life, id), at, delta > 0 ? '从交易账户转回生活券' : '划入生活券到交易账户', { ticketChange: delta });
           this.saveSocial(social);
         }
-        return { accepted: true };
+        return this.exchange.receipt(id, balance + delta);
       } catch (error) {
         if (error instanceof ExchangeConflict) throw new SharedPilotError('CONFLICT', error.message);
         throw error;

@@ -1,4 +1,5 @@
-type Glyph = 'places' | 'pulse' | 'coffee' | 'paper' | 'camera' | 'career' | 'calendar' | 'home' | 'clock' | 'ticket' | 'target' | 'note' | 'market' | 'close';
+type Glyph = 'places' | 'pulse' | 'coffee' | 'paper' | 'camera' | 'career' | 'calendar' | 'home' | 'clock' | 'ticket' | 'target' | 'note' | 'market' | 'close'
+  | 'exchange' | 'candles' | 'wallet' | 'transfer' | 'strategy' | 'check';
 
 export function CityGlyph({ name }: { name: Glyph }) {
   const shapes = {
@@ -15,6 +16,12 @@ export function CityGlyph({ name }: { name: Glyph }) {
     target: <><circle cx="12" cy="12" r="4" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /></>,
     note: <><path d="M5 5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V7a2 2 0 0 1 2-2Z" /><path d="M7 10h10m-10 4h6" /></>,
     market: <><path d="M5 8h14l1 12H4L5 8Zm4 2V6a3 3 0 0 1 6 0v4" /><path d="M9 15h6" /></>,
+    exchange: <><path d="m3 8 9-5 9 5v2H3V8Zm0 12h18M5 17h14M7 10v7m5-7v7m5-7v7" /></>,
+    candles: <><path d="M4 17h4V7H4v10Zm6-3h4V5h-4v9Zm6 5h4v-8h-4v8ZM6 4v3m0 10v3m6-17v2m0 9v3m6-8v2m0 8v2" /></>,
+    wallet: <><path d="M20 8V7a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h13a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V8m18 5h-5a1.5 1.5 0 0 0 0 3h5" /></>,
+    transfer: <path d="M4 8h15l-4-4m5 12H5l4 4" />,
+    strategy: <><path d="M12 3 5 6v5c0 4 3 7 7 10 4-3 7-6 7-10V6l-7-3Z" /><path d="m9 12 2 2 4-4" /></>,
+    check: <path d="m5 12 4 4 10-9" />,
     close: <path d="m6 6 12 12M18 6 6 18" />,
   };
   return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"

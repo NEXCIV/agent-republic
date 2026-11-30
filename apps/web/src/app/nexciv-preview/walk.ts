@@ -82,7 +82,6 @@ export type WalkController = {
   syncShared: (snapshot: SharedPilotView | null, owner?: SharedResident | null) => void;
   view: (mode: View, id?: FollowId) => void;
   enterResident: (id: SharedResident, avatar: SharedPilotAvatar) => void;
-  setViewportOffset: (fraction: number) => void;
   select: (selection: WalkSelection | null) => void;
   focus: (selection: WalkSelection) => void;
   zoom: (factor: number) => void;
@@ -789,7 +788,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   }
 
   let wideFov = CITYWIDE_FOV;
-  let viewportOffset = 0;
   function resize() {
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
@@ -797,9 +795,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     // Keep both tower rows in frame on narrower desktop windows.
     wideFov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(CITYWIDE_FOV / 2))
       * Math.max(1, 1.75 / Math.max(camera.aspect, 0.8))));
-    const offset = width > 1080 ? Math.round(width * viewportOffset) : 0;
-    if (offset) camera.setViewOffset(width, height, offset, 0, width, height);
-    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, width <= 600 ? 1.25 : 1.6));
     renderer.setSize(width, height, false);
   }
@@ -2676,11 +2672,6 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
 
   return {
     syncCafe(snapshot) { cafeSnapshot = snapshot; receivedAt = performance.now(); },
-    setViewportOffset(fraction) {
-      if (viewportOffset === fraction) return;
-      viewportOffset = fraction;
-      resize();
-    },
     syncShared(snapshot, owner = null) {
       sharedSnapshot = snapshot;
       sharedReceivedAt = performance.now();

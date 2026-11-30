@@ -10,7 +10,6 @@
   min-height: 570px;
 }
 
-.viewer[data-exchange-open="true"] :is(.residentHud, .shortcuts) { display: none; }
 .viewer .header {
   inset-block-start: 12px;
   min-height: 49px;
