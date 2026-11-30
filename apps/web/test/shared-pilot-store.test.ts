@@ -176,7 +176,7 @@ describe.skipIf(!sqlite)('isolated two-resident shared movement journal', () => 
     for (const token of [a.token, b.token, rotated.token]) expect(readFileSync(file).includes(Buffer.from(token))).toBe(false);
   });
 
-  it('bounds accepted journal growth while retaining private replay receipts and latest common events', () => {
+  it('limits rapid moves, then lets the resident travel again without losing old receipts after restart', () => {
     const { service, a, b } = residents();
     const first = service.moveTo(a.token, command('plaza'));
     expect(first.status).toBe('COMPLETED');
@@ -188,6 +188,15 @@ describe.skipIf(!sqlite)('isolated two-resident shared movement journal', () => 
     expect(service.observe(b.token).revision).toBe('600');
     expect(service.moveTo(b.token, command('cafe')).status).toBe('COMPLETED');
     expect(service.observe(a.token).revision).toBe('602');
+    now = START + 3_600_000 - 1;
+    const restarted = reopen();
+    const fresh = restarted.issueCredential('01');
+    expect(() => restarted.moveTo(fresh.token, command('governance'))).toThrowError(expect.objectContaining({ code: 'LIMIT_REACHED' }));
+    now++;
+    expect(restarted.moveTo(fresh.token, command('governance')).status).toBe('ACCEPTED');
+    expect(restarted.moveTo(fresh.token, command('plaza', first.requestId))).toEqual(first);
+    expect(restarted.receipt(fresh.token, first.requestId)).toEqual(first);
+    expect(restarted.observe(fresh.token).revision).toBe('603');
   });
 
   it('refuses relative paths, configured guest/local DB paths, and preexisting unrelated databases without changing them', () => {

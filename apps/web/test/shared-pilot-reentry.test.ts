@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { expect, it, vi } from 'vitest';
 import { GET, POST } from '../src/app/api/nexciv-preview/shared/route';
+import { STALL_LABELS } from '../src/lib/shared-pilot-breakfast';
 import { emptyHobbies, selectInterest } from '../src/lib/shared-pilot-hobbies';
 import { emptyMeetups, meetupView, rememberEncounter } from '../src/lib/shared-pilot-hobby-meetups';
 import * as model from '../src/lib/shared-pilot-model';
@@ -208,6 +209,108 @@ sqliteTest('a public recurring gathering survives a change of host and only actu
     expect((await t.get()).life.gatheringDemand).toEqual([]);
   } finally { t.close(); }
 });
+
+it.skipIf(!process.getBuiltinModule?.('node:sqlite') || process.env.NEXCIV_WEEK_REPLAY !== '1')(
+  'replays a seven-day neighborhood with and without the organizer on shift', async () => {
+    const t = city();
+    try {
+      const host = await t.claim('知夏', 'citizen');
+      const companion = await t.claim('阿榆同学', 'builder');
+      const newcomer = await t.claim('小望', 'researcher');
+      const shopper = await t.claim('阿澜', 'citizen');
+      const send = async (cookie: string, command: object) => {
+        const result = await t.change({ ...command, requestId: randomUUID() }, cookie);
+        expect(result.status, await result.text()).toBe(200);
+      };
+      const own = async (profile: typeof host) => (await t.get(profile.cookie)).ownLife;
+      const current = async () => (await t.get()).life.gatherings[0];
+      const ticket = ({ id, round, revision }: Awaited<ReturnType<typeof current>>) => ({ gatheringId: id, round, revision });
+      for (let count = 0; count < 5; count++) {
+        await send(shopper.cookie, { action: 'startHobby', hobby: 'run', route: 'plaza', withNpc: false });
+        t.advanceTo((await own(shopper)).hobby.activity.endsAt + 17_000);
+      }
+      await send(host.cookie, { action: 'applyJob', jobId: 'market' });
+      await send(host.cookie, { action: 'createGathering', outing: 'plaza-photo', firstIn: 1, every: 3 });
+      const first = await current();
+      for (const { cookie } of [companion, newcomer]) await send(cookie, { action: 'joinGathering', ...ticket(first) });
+      for (const { cookie } of [host, companion, newcomer]) await send(cookie, { action: 'travelGathering', ...ticket(first) });
+      t.advanceTo(first.startsAt + 26_000);
+      const second = await current();
+      expect(second).toMatchObject({ held: 1, last: { outcome: 'held', attended: 3 } });
+      const seller = await t.claim('小路', 'service');
+      const forkAt = (await t.get()).serverTime;
+      t.restart();
+      const save = readFileSync(t.file);
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+
+      for (const onShift of [false, true]) {
+        t.restart();
+        writeFileSync(t.file, save);
+        t.advanceTo(forkAt);
+        t.advanceTo(second.startsAt - 20_000);
+        if (onShift) await send(host.cookie, { action: 'startShift' });
+        else await send(host.cookie, { action: 'travelGathering', ...ticket(second) });
+        for (const { cookie } of [companion, newcomer]) await send(cookie, { action: 'travelGathering', ...ticket(second) });
+        t.advanceTo(second.closesAt + 1);
+        const third = await current();
+        expect(third.last).toMatchObject(onShift ? { outcome: 'missed', attended: 2 } : { outcome: 'held', attended: 3 });
+        t.advanceTo(third.startsAt - 40_000);
+        await send(seller.cookie, { action: 'setStallAuto', enabled: true });
+        await send(seller.cookie, { action: 'setRoutine', enabled: true });
+        const opening = (await own(seller)).routine.next;
+        const site = onShift ? 'market' : 'plaza';
+        expect(opening.command).toMatchObject({ action: 'openStall', site });
+        expect((await t.get()).life.gatheringDemand).toHaveLength(onShift ? 0 : 1);
+        t.tick();
+        const stall = (await t.get()).life.storefronts[site];
+        expect(stall).toMatchObject({ seller: seller.profile.residentId });
+
+        t.advanceTo(stall.opensAt + 1);
+        await send(shopper.cookie, { action: 'setRoutine', enabled: true });
+        const shopping = (await own(shopper)).routine.next;
+        expect(shopping.command).toMatchObject({ action: 'visitStall', stallId: stall.id });
+        t.tick();
+        const trip = (await t.get()).residents.find((r: { residentId: string }) => r.residentId === shopper.profile.residentId).movement;
+        expect(trip.locationLabel).toBe(STALL_LABELS[site]);
+        t.advanceTo(trip.arrivesAt + 1);
+        t.tick();
+        const arrived = await own(shopper);
+        expect(arrived.stall.purchase).toMatchObject({ site, paid: stall.price });
+        console.info(JSON.stringify({ onShift, second: third.last, stall: site, destination: trip.locationLabel,
+          paid: arrived.stall.purchase?.paid, reason: opening.reason, shopping: shopping.reason }));
+
+        for (const { cookie } of [host, companion, newcomer]) await send(cookie, { action: 'setRoutine', enabled: true });
+        const start = (await t.get()).serverTime;
+        const step = (at: number) => { t.advanceTo(at); t.tick(); };
+        const minute = 60_000;
+        for (let elapsed = 10_000; elapsed <= 6 * minute; elapsed += 10_000) step(start + elapsed);
+        for (let date = 1; date <= 7; date++) {
+          const at = start + date * day;
+          for (let sample = at - day + 30 * minute; sample < at; sample += 30 * minute) {
+            step(sample);
+            if ((sample - start) % (3 * 60 * minute) === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          for (let sample = at - 3 * minute; sample <= at; sample += 10_000) step(sample);
+          t.restart();
+          const view = await t.get();
+          expect(view.serverTime).toBe(at);
+          const db = new DatabaseSync(t.file, { readOnly: true });
+          try {
+            const moves = db.prepare(`SELECT resident_id AS resident, count(*) AS trips,
+                count(DISTINCT json_extract(route_json, '$.name')) AS distinctDestinations, max(started_at) AS lastTrip
+              FROM shared_pilot_moves WHERE started_at > ? AND started_at <= ? GROUP BY resident_id ORDER BY resident_id`).all(at - day, at);
+            const broken = db.prepare(`SELECT count(*) AS count FROM shared_pilot_moves
+              WHERE arrives_at <= ? AND completed_at IS NULL`).get(at)?.count;
+            expect(broken).toBe(0);
+            expect(moves).toHaveLength(5);
+            const sample = { onShift, day: date, moves,
+              gatherings: view.life.gatherings.map(({ held, status }: { held: number; status: string }) => ({ held, status })) };
+            console.info(JSON.stringify(sample));
+          } finally { db.close(); }
+        }
+      }
+    } finally { t.close(); }
+  }, 20 * 60_000);
 
 sqliteTest('two new residents independently choose a first photo site and running route', async () => {
   const t = city();

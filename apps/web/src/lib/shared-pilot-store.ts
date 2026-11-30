@@ -61,7 +61,9 @@ const STALL_POINTS = {
     helper: [-7.36, .207, 21.682],
   },
 } satisfies Record<StallSite, Record<StallSide, CityPoint>>;
-const MAX_MOVES_PER_RESIDENT = 300;
+const MOVE_WINDOW_MS = 3_600_000;
+const MAX_MOVES_PER_WINDOW = 300;
+const MAX_WORKS_GOALS_PER_RESIDENT = 300;
 const PUBLIC_EVENT_LIMIT = 40;
 const MAX_PLAYER_NOTES = 120;
 const TOKEN_PATTERN = /^nxc_shared_[A-Za-z0-9_-]{43}$/;
@@ -308,6 +310,7 @@ export class SharedPilotStore {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL;');
       if (initialAt !== null) this.initialize(initialAt);
       else if (migrateFrom) this.migratePilot(migrateFrom);
+      this.db.exec('CREATE INDEX IF NOT EXISTS shared_pilot_recent_moves ON shared_pilot_moves(resident_id, started_at)');
     } catch (error) {
       this.db.close();
       throw error;
@@ -944,8 +947,8 @@ export class SharedPilotStore {
     const route = planCityWalk(last ? positionOnWalk(toWalk(last), at) : initialPosition(actor, resident.place), target);
     if (!route) throw new SharedPilotError('UNREACHABLE', 'No surveyed route to this pilot place.');
     if (name) route.name = name;
-    if (activity?.worksBrief && count >= MAX_MOVES_PER_RESIDENT - 1) {
-      throw new SharedPilotError('LIMIT_REACHED', '此居民的行程记录已接近上限，无法安排完整调研。');
+    if (activity?.worksBrief && count >= MAX_MOVES_PER_WINDOW - 1) {
+      throw new SharedPilotError('LIMIT_REACHED', '过去一小时的行程次数接近上限，稍后再安排完整调研。');
     }
     const arrivesAt = at + Math.ceil(route.metres / SPEED * 1000);
     this.saveMovement(actor, requestId, place, at, arrivesAt, { ...route, ...activity });
@@ -977,9 +980,14 @@ export class SharedPilotStore {
       if (activity.benchRest && benchRest(last, at).stage === 'resting') throw new SharedPilotError('BUSY', '居民正在长椅上休息。');
       if (activity.noticeRead && councilRead(last, at).stage === 'reading') throw new SharedPilotError('BUSY', '居民正在阅读议会公告。');
     }
-    const count = Number(this.db.prepare('SELECT count(*) AS count FROM shared_pilot_moves WHERE resident_id=?').get(actor)?.count);
-    if (count >= MAX_MOVES_PER_RESIDENT) throw new SharedPilotError('LIMIT_REACHED', 'This resident has reached the local pilot journal limit.');
+    const count = this.recentMoveCount(actor, at);
+    if (count >= MAX_MOVES_PER_WINDOW) throw new SharedPilotError('LIMIT_REACHED', '过去一小时的行程次数已达上限，请稍后出发。');
     return { last, count };
+  }
+
+  private recentMoveCount(actor: SharedPilotResidentId, at: number) {
+    return Number(this.db.prepare('SELECT count(*) AS count FROM shared_pilot_moves WHERE resident_id=? AND started_at>?')
+      .get(actor, at - MOVE_WINDOW_MS)?.count);
   }
 
   private saveMovement(actor: SharedPilotResidentId, requestId: string, place: SharedPilotPlaceId, at: number, arrivesAt: number, route: ActivityRoute) {
@@ -1223,7 +1231,7 @@ export class SharedPilotStore {
       if (lastGoal?.closed_at === null) throw new SharedPilotError('BUSY', '居民已有建设中心调研目标。');
       if (driver === 'mcp') {
         const count = this.db.prepare('SELECT count(*) AS count FROM shared_pilot_works_goals WHERE resident_id=?').get(actor);
-        if (Number(count?.count) >= MAX_MOVES_PER_RESIDENT) throw new SharedPilotError('LIMIT_REACHED', '此居民的调研记录已达上限。');
+        if (Number(count?.count) >= MAX_WORKS_GOALS_PER_RESIDENT) throw new SharedPilotError('LIMIT_REACHED', '此居民的调研记录已达上限。');
         this.db.prepare('INSERT INTO shared_pilot_works_goals (id,resident_id,request_id,created_at) VALUES (?,?,?,?)')
           .run(randomUUID(), actor, requestId, at);
         return { acceptedAt: at, arrivesAt: null };
@@ -1270,8 +1278,9 @@ export class SharedPilotStore {
         this.ensureWorksAvailable(actor, at);
         if (this.activeInspections(at).some(visit => visit.residentId === actor)) throw new SharedPilotError('BUSY', '请先完成现场巡查。');
         const routeId = randomUUID();
-        const count = this.db.prepare('SELECT count(*) AS count FROM shared_pilot_moves WHERE resident_id=?').get(actor);
-        if (Number(count?.count) >= MAX_MOVES_PER_RESIDENT - 1) throw new SharedPilotError('LIMIT_REACHED', '行程记录已接近上限。');
+        if (this.recentMoveCount(actor, at) >= MAX_MOVES_PER_WINDOW - 1) {
+          throw new SharedPilotError('LIMIT_REACHED', '过去一小时的行程次数接近上限，稍后再安排完整调研。');
+        }
         this.beginMove(actor, routeId, 'works', at, { place: 'works' }, '前往公共建设中心调研');
         const arrival = this.findReceipt(actor, routeId)!.seq;
         this.db.prepare('UPDATE shared_pilot_works_goals SET arrival_seq=? WHERE seq=?').run(arrival, row.seq);
