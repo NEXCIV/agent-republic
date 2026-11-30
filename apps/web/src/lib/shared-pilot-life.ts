@@ -532,15 +532,24 @@ export class LifeActionError extends Error {
   constructor(readonly code: 'BUSY' | 'INVALID_REQUEST' | 'CONFLICT' | 'NOT_FOUND' | 'LIMIT_REACHED' | 'UNREACHABLE', message: string) { super(message); }
 }
 
+const ORDINARY_RECEIPT_TTL_MS = 24 * 60 * 60_000;
+// These actions do not create a payment, a commitment, or a work result.
+const ordinaryReceiptActions = new Set<LifeAction['action']>([
+  'restHere', 'setRoutine', 'setStallAuto', 'setSocialStyle', 'setHobby', 'setHomePhoto',
+]);
+
 export function performLife(life: LifeState, actor: Resident, action: LifeAction, at: number, context: LifeContext, effects: Effects, input?: WorkplaceInput, reason?: string) {
   const receipts = life.receipts[actor] ??= {};
+  const cutoff = at - ORDINARY_RECEIPT_TTL_MS;
+  for (const [id, { receipt }] of Object.entries(receipts)) {
+    if (receipt.acceptedAt <= cutoff && ordinaryReceiptActions.has(receipt.action)) delete receipts[id];
+  }
   const previous = receipts[action.requestId];
   const hash = JSON.stringify(action);
   if (previous) {
     if (previous.hash !== hash) throw new LifeActionError('CONFLICT', '请求编号已用于另一项活动。');
     return previous.receipt;
   }
-  if (Object.keys(receipts).length >= 600) throw new LifeActionError('LIMIT_REACHED', '本地试玩的生活记录已满。');
   const receipt: Receipt = { action: action.action, residentId: actor, acceptedAt: at, mode: 'DEMO', provenance: SHARED_PILOT_PROVENANCE };
   const career = life.careers[actor]!;
   const baseEvent = { residentId: actor, happenedAt: at };

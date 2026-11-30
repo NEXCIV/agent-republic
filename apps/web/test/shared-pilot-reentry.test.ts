@@ -705,6 +705,69 @@ sqliteTest('replays a tired resident resting on a tight budget or buying fruit w
   } finally { t.close(); }
 });
 
+sqliteTest('recovers a full life receipt history and still deduplicates rent and wages after a restart', async () => {
+  const t = city();
+  try {
+    const resident = await t.claim('冬禾', 'citizen');
+    const post = (command: object) => t.change({ requestId: randomUUID(), ...command }, resident.cookie);
+    const send = async (command: object) => {
+      const response = await post(command);
+      const body = await response.json();
+      expect(response.status, JSON.stringify(body)).toBe(200);
+      return body;
+    };
+    const own = async () => (await t.get(resident.cookie)).ownLife;
+    const rent = { action: 'rentHome', homeId: 'garden', requestId: randomUUID() };
+    const paid = await send(rent);
+    expect((await own()).budget.balance).toBe(9);
+    t.advanceTo(paid.acceptedAt + 2 * day);
+    const settings = { action: 'setRoutine', enabled: false, requestId: randomUUID() };
+    const recent = await send(settings);
+    t.restart();
+
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    const olderReceipts = Object.fromEntries(Array.from({ length: 598 }, (_, index) => {
+      const requestId = randomUUID();
+      const action = { action: 'setRoutine', requestId, enabled: index % 2 === 0 };
+      return [requestId, { hash: JSON.stringify(action), receipt: { ...recent, acceptedAt: paid.acceptedAt + index } }];
+    }));
+    const database = new DatabaseSync(t.file);
+    try {
+      database.prepare(`UPDATE shared_pilot_social SET state=json_set(state, '$.life.receipts."01"',
+        json_patch(json_extract(state, '$.life.receipts."01"'), json(?)))`).run(JSON.stringify(olderReceipts));
+    } finally { database.close(); }
+
+    await send({ action: 'applyJob', jobId: 'works' });
+    expect(await send(settings)).toEqual(recent);
+    expect((await post({ ...settings, enabled: true })).status).toBe(409);
+    const shiftCommand = { action: 'startShift', requestId: randomUUID() };
+    const started = await send(shiftCommand);
+    const shift = (await t.get()).life.careers['01'].shift;
+    t.advanceTo(shift.endsAt);
+    expect((await own()).budget.balance).toBe(15);
+    await send({ action: 'restHere' });
+    expect((await own()).routine.restUntil).toBeGreaterThan(shift.endsAt);
+
+    const saved = new DatabaseSync(t.file, { readOnly: true });
+    try {
+      const row = saved.prepare(`SELECT json_extract(state, '$.life.receipts."01"') AS receipts
+        FROM shared_pilot_social`).get();
+      const receipts = JSON.parse(String(row?.receipts));
+      expect(Object.keys(receipts)).toHaveLength(5);
+      expect(receipts[rent.requestId].receipt).toEqual(paid);
+      expect(receipts[settings.requestId].receipt).toEqual(recent);
+    } finally { saved.close(); }
+
+    t.restart();
+    t.advanceTo(shift.endsAt + 2 * day);
+    expect(await send(rent)).toEqual(paid);
+    expect(await send(shiftCommand)).toEqual(started);
+    expect((await post({ ...rent, homeId: 'north' })).status).toBe(409);
+    expect((await own()).budget.balance).toBe(15);
+    expect((await own()).housing.lease).toBeUndefined();
+  } finally { t.close(); }
+});
+
 sqliteTest('makes a restock depend on a separate resident delivering a crate from the pier', async () => {
   const t = city();
   try {

@@ -479,3 +479,9 @@ SQLite v11 在 v7 已有的 `shared_pilot_fishing` 表增加钓局状态，保�
   ```powershell
   .\node_modules\.bin\vitest.CMD run apps/web/test/shared-pilot-model.test.ts apps/web/test/shared-pilot-provider.test.ts apps/web/test/shared-pilot-runtime.test.ts apps/web/test/shared-pilot-hobbies.test.ts --maxWorkers=1
   ```
+
+## AU. 生活动作回执清理与旧档恢复（E3-05）
+
+- 移除每位居民累计 600 条生活回执后拒绝新动作的限制。休息、自主日程、自主摆摊开关、兴趣和社交偏好、住处作品选择的回执保留 24 小时。下一次成功提交生活动作时清理该居民的过期回执。
+- 工资、消费、租约、经营、邀约等有持久结果的动作继续保留原回执供重试。清理仅作用于生活动作回执，不改余额、日程历史、相册、关系或已开始的活动。
+- 用同一份含 600 条回执的 SQLite 旧档复现拦截并验证恢复。随后重新上班、休息和领取工资。重开存档后重试原房租和原班次，仍返回原回执，余额保持一致。
