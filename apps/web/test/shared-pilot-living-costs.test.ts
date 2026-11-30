@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { SharedPilotStore } from '../src/lib/shared-pilot-store';
 
@@ -15,7 +16,21 @@ function pilot() {
   return {
     host, guest, view: (token = host) => store.observe(token),
     act: (token: string, action: string, fields = {}) => store.lifeAction(token, { action, requestId: randomUUID(), ...fields }),
+    chooseFirstHomeGoal() {
+      const { session } = store.claim({ name: '小禾', avatar: 'citizen' }, ['01'], '');
+      store.lifeAction(session, { action: 'setLifeGoal', goal: 'firstHome', requestId: randomUUID() }, ['01']);
+      store.lifeAction(session, { action: 'setRoutine', enabled: true, requestId: randomUUID() }, ['01']);
+      return () => store.profileLife(session, ['01']).routine.next?.command;
+    },
     time: (at: number) => { now = at; },
+    setSavedBalance(tickets: number) {
+      const db = new DatabaseSync(file);
+      try {
+        const update = db.prepare(`UPDATE shared_pilot_social SET state=json_set(state, '$.life.tickets."01"', ?)
+          WHERE id=1 AND json_type(state, '$.life.careers')='object'`).run(tickets);
+        expect(update.changes).toBe(1);
+      } finally { db.close(); }
+    },
     reopen: () => { store.close(); store = new SharedPilotStore(file, () => now); },
     close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); },
   };
@@ -35,7 +50,7 @@ it('offers three addresses and refuses an unaffordable purchase without losing t
   } finally { p.close(); }
 });
 
-it('buys a home from shift earnings, retains the deed and can return after renting elsewhere', () => {
+it('keeps the first home out of reach after four shifts and preserves a fully paid deed on moving', () => {
   const p = pilot();
   try {
     p.act(p.host, 'applyJob', { jobId: 'works' });
@@ -45,6 +60,9 @@ it('buys a home from shift earnings, retains the deed and can return after renti
       p.time(end + 35_000);
     }
     expect(p.view().lifeSelf.budget.balance).toBe(36);
+    expect(() => p.act(p.host, 'buyHome', { homeId: 'garden' })).toThrow();
+    expect(p.view().lifeSelf.budget.balance).toBe(36);
+    p.setSavedBalance(6000);
     const fields = { homeId: 'garden', requestId: randomUUID() };
     p.act(p.host, 'buyHome', fields);
     p.act(p.host, 'buyHome', fields);
@@ -64,6 +82,37 @@ it('buys a home from shift earnings, retains the deed and can return after renti
     p.act(p.host, 'moveHome', { homeId: 'garden' });
     expect(p.view().lifeSelf.housing.residence).toBe('garden');
     expect(p.view().lifeSelf.budget.balance).toBe(1);
+  } finally { p.close(); }
+});
+
+it.each([['garden', 3, 6000], ['north', 5, 18000], ['skyline', 9, 60000]] as const)(
+  'offers %s at its period rent and allows any wallet with the full purchase price', (homeId, rent, price) => {
+    const p = pilot();
+    try {
+      p.act(p.host, 'applyJob', { jobId: 'works' });
+      const housing = () => p.view().lifeSelf.housing;
+      expect(housing().homes.find(home => home.id === homeId)).toMatchObject({ rent, price });
+      p.setSavedBalance(price - 1);
+      expect(housing().options.some(({ command }) => command.action === 'buyHome' && command.homeId === homeId)).toBe(false);
+      expect(() => p.act(p.host, 'buyHome', { homeId })).toThrow();
+      expect(p.view().lifeSelf.budget.balance).toBe(price - 1);
+      p.setSavedBalance(price);
+      const offer = housing().options.find(({ command }) => command.action === 'buyHome' && command.homeId === homeId);
+      expect(offer).toBeDefined();
+      p.act(p.host, 'buyHome', { homeId });
+      expect(p.view().lifeSelf.budget.balance).toBe(0);
+      expect(housing().residence).toBe(homeId);
+    } finally { p.close(); }
+  });
+
+it('keeps two hot meals in reserve when autonomously buying at the new price', () => {
+  const p = pilot();
+  try {
+    const next = p.chooseFirstHomeGoal();
+    p.setSavedBalance(6009);
+    expect(next()?.action).not.toBe('buyHome');
+    p.setSavedBalance(6010);
+    expect(next()).toMatchObject({ action: 'buyHome', homeId: 'garden' });
   } finally { p.close(); }
 });
 

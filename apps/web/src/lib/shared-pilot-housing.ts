@@ -2,9 +2,9 @@ import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } 
 import { z } from 'zod';
 
 export const HOMES = {
-  garden: { label: '东区花园住宅', tier: '花园单间', rent: 3, price: 36, recovery: 65 },
-  north: { label: '北岸公寓', tier: '舒适一居', rent: 5, price: 72, recovery: 78 },
-  skyline: { label: '东区景观公馆', tier: '景观套房', rent: 9, price: 144, recovery: 90 },
+  garden: { label: '东区花园住宅', tier: '花园单间', rent: 3, price: 6_000, recovery: 65 },
+  north: { label: '北岸公寓', tier: '舒适一居', rent: 5, price: 18_000, recovery: 78 },
+  skyline: { label: '东区景观公馆', tier: '景观套房', rent: 9, price: 60_000, recovery: 90 },
 } as const;
 const homeId = z.enum(['garden', 'north', 'skyline']);
 export type HomeId = z.infer<typeof homeId>;

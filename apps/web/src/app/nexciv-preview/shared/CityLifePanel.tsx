@@ -249,7 +249,8 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
           </div>}
           {move && <button type="button" disabled={locked} onClick={() => void submit(move.command, '已安排搬回自有住宅。')}>搬回自有住宅</button>}
           {!home.owned && <button type="button" disabled={locked || !purchase} onClick={() =>
-            purchase && void submit(purchase.command, '已购入' + home.label + '。')}>全款买入 · {home.price} 券</button>}
+            purchase && void submit(purchase.command, '已购入' + home.label + '。')}>全款买入 · {home.price.toLocaleString('zh-CN')} 券</button>}
+          {!home.owned && own.budget.balance < home.price && <small>距全款还差 {(home.price - own.budget.balance).toLocaleString('zh-CN')} 券</small>}
         </li>;
       })}
     </ul>
