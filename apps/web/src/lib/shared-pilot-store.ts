@@ -26,7 +26,7 @@ import { COUNCIL_NOTICE_APPROACH, COUNCIL_NOTICE_READING_SPOT } from './council-
 import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema, sharedTheatreView, SHARED_THEATRE_RULES, theatreSeat } from './shared-pilot-civic';
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
-  lifeProjection, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type JobId, type LifeState } from './shared-pilot-life';
+  lifeProjection, marketRequests, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type JobId, type LifeState } from './shared-pilot-life';
 import { HOMES, type HomeId } from './shared-pilot-housing';
 import { STALL_LABELS, stallsBusyUntil, type StallSite } from './shared-pilot-breakfast';
 import { deliveryOpen } from './shared-pilot-supply';
@@ -1549,7 +1549,7 @@ export class SharedPilotStore {
       case 'cafe':
         return { orders: (views?.cafe ?? this.coffee.view(at)).orders.filter(order => coffeeTaskAvailable(order, at, actor)) };
       case 'market':
-        return { marketDemand: marketDemand(life.marketVisits, life.workplaces, at) };
+        return { marketDemand: marketDemand(life.marketVisits, life.workplaces, at), marketRequests: marketRequests(life, at) };
       case 'pier':
         return { fishing: views?.fishing ?? this.fishing.view(at) };
       case 'theatre':

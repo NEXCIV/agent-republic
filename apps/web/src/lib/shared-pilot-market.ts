@@ -17,7 +17,7 @@ export type MarketVisit = {
   id: string; tripId: string; item: MarketFood; arrivesAt: number; deadline: number; revision: number;
   price?: number; paid?: number;
   waitUntil?: number; switched?: boolean; result?: 'supplied' | 'left' | 'expired';
-  endedAt?: number; recovered?: number; hungerRecovered?: number;
+  endedAt?: number; recovered?: number; hungerRecovered?: number; unfilled?: true;
 };
 export type MarketVisits = Partial<Record<Resident, MarketVisit>>;
 
@@ -37,10 +37,14 @@ export function marketDemand(visits: MarketVisits | undefined, workplace: Workpl
 export const alternateFood = (item: MarketFood) => item === 'bread' ? 'fruit' : 'bread';
 
 export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceState | undefined, at: number,
-  needsFood: boolean, balance: number, free: boolean, staffArrival?: number) {
+  needsFood: boolean, balance: number, free: boolean, staffArrival: Partial<Record<MarketFood, number>>) {
   const open = marketOccupied(visit, at);
-  const readyAt = visit?.endedAt === undefined ? 0 : visit.endedAt + VISIT_BREAK_MS;
+  const replenished = visit?.unfilled && foodStock(workplace, visit.item) > 0;
+  const readyAt = visit?.endedAt === undefined || replenished ? 0 : visit.endedAt + VISIT_BREAK_MS;
   const affordableFoods = foodSchema.options.filter(item => MARKET_ITEMS[item].price <= balance);
+  const canRestock = (item: MarketFood, before: number) => (staffArrival[item] ?? Infinity) < before && foodReserve(workplace, item) > 0;
+  const tripFoods = affordableFoods.filter(item => foodStock(workplace, item) > 0
+    || (!(visit?.unfilled && visit.item === item) && canRestock(item, at + MARKET_WAIT_MS)));
   const canVisit = free && !open && needsFood && readyAt <= at && affordableFoods.length > 0;
   const choices: { label: string; command: Decision; reason?: string }[] = [];
   const stage = !open || !visit ? 'idle' : at < visit.arrivesAt ? 'travelling' : 'atMarket';
@@ -49,7 +53,7 @@ export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceS
   const price = visit?.price ?? 0;
   const canBuy = remaining > 0 && price <= balance;
   const canSwitch = visit && foodStock(workplace, alternate) > 0 && affordableFoods.includes(alternate) && !visit.switched;
-  const mightRestock = staffArrival !== undefined && visit !== undefined && staffArrival < visit.deadline && foodReserve(workplace, visit.item) > 0;
+  const mightRestock = visit !== undefined && canRestock(visit.item, visit.deadline);
   if (visit && stage === 'atMarket') {
     const offer = (choice: Decision['choice'], label: string, reason?: string) =>
       choices.push({ label, command: { action: 'marketSupply', choice, visitId: visit.id, revision: visit.revision }, reason });
@@ -61,7 +65,7 @@ export function marketView(visit: MarketVisit | undefined, workplace: WorkplaceS
   }
   const decision = canBuy ? 'take' : mightRestock && !visit?.waitUntil ? 'wait'
     : mightRestock && (visit?.waitUntil ?? 0) > at ? undefined : canSwitch ? 'switch' : 'leave';
-  return { visit, stage, choices, canVisit, needsFood, readyAt, affordableFoods,
+  return { visit, stage, choices, canVisit, needsFood, readyAt, affordableFoods, tripFoods,
     recommended: choices.find(option => option.command.choice === decision) };
 }
 

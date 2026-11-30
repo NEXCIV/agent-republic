@@ -5,7 +5,7 @@ import { CITY_PLACES, type CityDestination } from './city-movement';
 import { freeTimeChoices, IDLE_PAUSE_MS } from './shared-pilot-free-time';
 import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, selectSocialStyle, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';
-import { foodReserve, foodStock, MARKET_ITEMS, migrateFoodStock, receiveFoodDelivery, recordWork, takeFood, workplaceView, workTaskId, workTaskSchema, workTasks, type MarketFood, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
+import { foodReserve, foodSchema, foodStock, MARKET_ITEMS, migrateFoodStock, receiveFoodDelivery, recordWork, takeFood, workplaceView, workTaskId, workTaskSchema, workTasks, type FoodDemand, type MarketFood, type WorkplaceInput, type WorkplaceState } from './shared-pilot-workplaces';
 
 import { ENERGY_CHANGE, FIRST_SHIFT_DELAY_MS, HUNGER_THRESHOLD, hungerAt, needsMeal, newRoutine, recordRoutine, relieveHunger,
   REST_MS, REST_THRESHOLD, routineOf, routineView, seedHunger, setMood, SHIFT_INTERVAL_MS, type Routines } from './shared-pilot-routine';
@@ -184,6 +184,8 @@ function eatMeal(life: LifeState, actor: Resident, at: number, item: MarketFood,
   const routine = residentRoutine(life, actor);
   const energy = routine.energy;
   const hungerRecovered = relieveHunger(routine, at, MARKET_ITEMS[item].satiety);
+  const visit = life.marketVisits?.[actor];
+  if (visit?.unfilled) delete visit.unfilled;
   recordRoutine(routine, at, label, { ticketChange: -price, energyChange: MARKET_ITEMS[item].recovery,
     hungerChange: -hungerRecovered, reason });
   return { recovered: routine.energy - energy, hungerRecovered };
@@ -393,6 +395,8 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
   for (const id of Object.keys(life.marketVisits ?? {}) as Resident[]) {
     const visit = life.marketVisits?.[id];
     if (!visit || visit.result || at < visit.deadline) continue;
+    if (tripArrival?.(id, visit.tripId) === visit.arrivesAt && foodStock(life.workplaces, visit.item) === 0
+      && balanceOf(life, id) >= MARKET_ITEMS[visit.item].price) visit.unfilled = true;
     endMarketVisit(visit, 'expired', visit.deadline);
     recordRoutine(residentRoutine(life, id), visit.deadline, '等候结束，离开市集 · ' + MARKET_ITEMS[visit.item].label);
     changed = true;
@@ -788,6 +792,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         waitAtMarket(visit, at);
         recordRoutine(routine, at, '在市集等补货 · ' + label, { reason });
       } else {
+        if (foodStock(life.workplaces, visit.item) === 0 && balanceOf(life, actor) >= MARKET_ITEMS[visit.item].price) visit.unfilled = true;
         endMarketVisit(visit, 'left', at);
         recordRoutine(routine, at, '离开市集 · ' + label, { reason });
       }
@@ -1043,11 +1048,32 @@ export function lifeProjection(life: LifeState, at: number) {
     outings, outing: outings[0] };
 }
 
+export function marketRequests(life: LifeState, at: number) {
+  const requests: FoodDemand = {};
+  for (const actor of Object.keys(life.routines ?? {}) as Resident[]) {
+    const routine = routineOf(life.routines, actor);
+    const visit = life.marketVisits?.[actor];
+    if (!needsMeal(routine, at) || marketOccupied(visit, at)) continue;
+    const affordable = foodSchema.options.filter(item => balanceOf(life, actor) >= MARKET_ITEMS[item].price);
+    const missed = visit?.unfilled && affordable.includes(visit.item) && foodStock(life.workplaces, visit.item) === 0 ? visit.item : undefined;
+    const hungry = hungerAt(routine.hungerClock, at) >= HUNGER_THRESHOLD;
+    const needsStock = hungry && affordable.every(item => foodStock(life.workplaces, item) === 0);
+    const item = missed ?? (needsStock ? affordable.find(food => foodReserve(life.workplaces, food) > 0) ?? affordable[0] : undefined);
+    if (item) requests[item] = (requests[item] ?? 0) + 1;
+  }
+  return requests;
+}
+
 function ownMarket(life: LifeState, actor: Resident, at: number, context: LifeContext) {
-  const staff = (Object.keys(life.careers) as Resident[]).flatMap(id => {
-    const shift = life.careers[id]?.shift;
-    return id !== actor && shift?.jobId === 'market' && at < shift.endsAt && !shift.tasksDone?.length ? [Math.max(at, shift.arrivesAt)] : [];
-  }).sort((a,b) => a - b)[0];
+  const staff: Partial<Record<MarketFood, number>> = {};
+  for (const [id, career] of Object.entries(life.careers)) {
+    const shift = career?.shift;
+    if (id === actor || shift?.jobId !== 'market' || shift.endsAt <= at || (shift.tasksDone?.length ?? 0) >= (shift.marketDuties ?? 1)) continue;
+    for (const item of foodSchema.options) {
+      if (shift.tasksDone?.includes(workTaskId({ kind: 'market', item }))) continue;
+      staff[item] = Math.min(staff[item] ?? Infinity, Math.max(shift.arrivesAt, at));
+    }
+  }
   return marketView(life.marketVisits?.[actor], life.workplaces, at, needsMeal(routineOf(life.routines, actor), at),
     balanceOf(life, actor), Boolean(context.free[actor]), staff);
 }
@@ -1055,7 +1081,7 @@ function ownMarket(life: LifeState, actor: Resident, at: number, context: LifeCo
 function ownDelivery(life: LifeState, actor: Resident, at: number, context: LifeContext) {
   const active = life.supplyDeliveries?.[actor];
   return supplyView(life.supplyDeliveries, life.workplaces, actor, at, Boolean(context.free[actor]) && !deliveryOpen(active, at),
-    tripId => context.completedTrip?.(actor, tripId) === true);
+    tripId => context.completedTrip?.(actor, tripId) === true, marketRequests(life, at), marketDemand(life.marketVisits, life.workplaces, at));
 }
 
 function ownHousing(life: LifeState, actor: Resident, at: number, context: LifeContext) {
@@ -1175,8 +1201,8 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   }
   const work = options.careerActions.find(option => !option.reason && ['workStep', 'workShift'].includes(option.command.action));
   if (work) return { ...work, reason: work.command.action === 'workShift' && work.command.task.kind === 'market'
-    && work.command.task.item !== 'postcards' && marketDemand(life.marketVisits, life.workplaces, at)[work.command.task.item]
-    ? '有居民等着领取这项补给' : '当前班次有工作可以处理' };
+    && work.command.task.item !== 'postcards' && (delivery.waiting[work.command.task.item] || delivery.requests[work.command.task.item])
+    ? '有居民需要这项补给，先补上货架' : '当前班次有工作可以处理' };
   if (market.stage === 'travelling') return { label: '到市集后查看库存' };
   if (market.stage === 'atMarket') return market.recommended ?? { label: '在市集等补货' };
   const meetup = meetups.options.find(option => option.preferred);
@@ -1220,12 +1246,13 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
       return { label: buying ? '买一份' + item : '去' + STALL_LABELS[shop.site] + '买' + item,
         reason: reason + '，' + item + '有货，售价 ' + shop.price + ' 张生活券' + travel, command: shopChoice.order };
     }
-    if (market.canVisit && (hungry || marketDistance <= 80)) {
-      const canBuyFruit = market.affordableFoods.includes('fruit');
-      const breadInStock = foodStock(life.workplaces, 'bread') > 0;
-      const fruitInStock = foodStock(life.workplaces, 'fruit') > 0;
-      const item = canBuyFruit && (!breadInStock || (!hungry && fruitInStock && routine.energy <= 20)) ? 'fruit' : 'bread';
-      return { label: '去市集买' + MARKET_ITEMS[item].label, reason: reason + '，' + MARKET_ITEMS[item].label + '在预算内',
+    if (market.canVisit && market.tripFoods.length && (hungry || marketDistance <= 80)) {
+      const available = market.tripFoods.filter(item => foodStock(life.workplaces, item) > 0);
+      const items = available.length ? available : market.tripFoods;
+      const item = items.includes('fruit') && (!items.includes('bread') || (!hungry && routine.energy <= 20)) ? 'fruit' : 'bread';
+      const why = available.includes(item) ? (market.visit?.unfilled && market.visit.item === item ? '上次缺货的' + MARKET_ITEMS[item].label + '已上架' : MARKET_ITEMS[item].label + '有货且在预算内')
+        : '市集已有当班店员，后仓有货';
+      return { label: '去市集买' + MARKET_ITEMS[item].label, reason: reason + '，' + why,
         command: { action: 'goToMarket', item } };
     }
   }
@@ -1269,8 +1296,11 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
       ? '这里最近两场活动共有 ' + marketWindow.arrivals + ' 人次实际到场，想在下一场附近营业' : reason, command: opening };
   }
   const errand = delivery.options.find(option => option.command.action === 'acceptSupplyDelivery');
-  if (errand && (market.affordableFoods.length === 0 || !career.jobId)) {
-    return { ...errand, reason: '市集后仓缺货，送货可以赚生活券' };
+  if (errand?.command.action === 'acceptSupplyDelivery') {
+    const requested = delivery.requests[errand.command.item] || delivery.waiting[errand.command.item];
+    if ((requested && !hungry && at < Math.max(routine.nextWorkAt, career.readyAt)) || market.affordableFoods.length === 0 || !career.jobId) {
+      return { ...errand, reason: requested ? '居民需要' + MARKET_ITEMS[errand.command.item].label + '，市集后仓缺货' : '市集后仓缺货，送货可以赚生活券' };
+    }
   }
   if (at >= routine.nextWorkAt && at >= career.readyAt) {
     const jobId = hobby.preference === 'photo' ? 'pier' : hobby.preference === 'run' ? 'market' : 'cafe';
@@ -1323,7 +1353,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const storefronts = { market: ownStall(life, actor, at, context, 'market'), plaza: ownStall(life, actor, at, context, 'plaza') };
   const stores = Object.values(storefronts);
   const routine = routineOf(life.routines, actor);
-  const shopping = chooseStall(stores, life.workplaces, at, routine.energy, hungerAt(routine.hungerClock, at));
+  const shopping = chooseStall(stores, life.workplaces, at, routine.energy, hungerAt(routine.hungerClock, at), market.tripFoods.length === 0);
   const stall = stores.find(store => store.isSeller || store.active?.cover?.helper === actor)
     ?? stores.find(store => store.coverage.decline || store.coverage.recommended)
     ?? stores.find(store => store.visitArrival) ?? shopping ?? storefronts.market;
@@ -1387,8 +1417,11 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const quietSince = Math.max(routine.enabledAt ?? 0, leisureSpot?.arrivedAt ?? 0, ...routine.entries.map(entry => entry.at));
   const idleActivity = at >= quietSince + IDLE_PAUSE_MS ? freeTime[0] : undefined;
   const workIn = Math.max(0, Math.ceil((workDue - at) / 1000));
-  const next = scheduled ?? (routine.enabled ? idleActivity ?? {
-    label: '歇一会儿', reason: workIn ? '距下次可出勤约 ' + workIn + ' 秒，稍后再看看附近' : '稍后再看看附近',
+  const outOfStock = Boolean(free && market.needsFood && market.affordableFoods.length && !market.tripFoods.length && !shopping);
+  const next = scheduled ?? (routine.enabled ? idleActivity ? {
+    ...idleActivity, reason: outOfStock ? '市集暂无可以买到的食物，先做别的事' : idleActivity.reason,
+  } : {
+    label: '歇一会儿', reason: outOfStock ? '市集暂无可以买到的食物，等库存变化再安排' : workIn ? '距下次可出勤约 ' + workIn + ' 秒，稍后再看看附近' : '稍后再看看附近',
   } : undefined);
   return { ...dialogue, ...options, freeTime,
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),

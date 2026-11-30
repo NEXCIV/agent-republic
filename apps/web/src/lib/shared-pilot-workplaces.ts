@@ -24,7 +24,8 @@ export const workTaskSchema = z.discriminatedUnion('kind', [
 export type WorkTask = z.infer<typeof workTaskSchema>;
 type Fishing = ReturnType<FishingVisits['view']>;
 type Theatre = ReturnType<typeof sharedTheatreView>;
-export type WorkplaceInput = { marketDemand?: FoodDemand; orders?: { id: string; drink: keyof typeof COFFEE_MENU }[]; fishing?: Fishing; theatre?: Theatre };
+export type WorkplaceInput = { marketDemand?: FoodDemand; marketRequests?: FoodDemand;
+  orders?: { id: string; drink: keyof typeof COFFEE_MENU }[]; fishing?: Fishing; theatre?: Theatre };
 type PierReport = { observedAt: number; zone: LakeZone; spotId: LakeSpot; cue: string; occupied: boolean; queued: number; latestCatch?: string };
 type TheatreReport = { publishedAt: number; bulletin: string; text: string; opensAt?: number; closesAt?: number; seated: number };
 export type WorkplaceState = {
@@ -100,10 +101,12 @@ export function workTasks(job: string, state: WorkplaceState | undefined, at: nu
   if (job === 'cafe') {
     for (const order of input?.orders ?? []) options.push({ task: { kind: 'coffee', orderId: order.id }, label: `制作${COFFEE_MENU[order.drink]}` });
   } else if (job === 'market') {
-    const shelves = marketStock(state, at, input?.marketDemand).sort((a,b) => b.waiting - a.waiting);
+    const requests = (item: Item) => item === 'postcards' ? 0 : input?.marketRequests?.[item] ?? 0;
+    const shelves = marketStock(state, at, input?.marketDemand).sort((a,b) => b.waiting - a.waiting || requests(b.id) - requests(a.id));
     for (const item of shelves) {
+      const count = requests(item.id);
       if (item.stock < item.capacity && item.reserve !== 0) options.push({ task: { kind: 'market', item: item.id },
-        label: `补${item.label} · 剩 ${item.stock}/${item.capacity}` + (item.waiting ? ` · ${item.waiting} 位居民等候` : '') });
+        label: `补${item.label} · 剩 ${item.stock}/${item.capacity}` + (item.waiting ? ` · ${item.waiting} 位居民等候` : count ? ` · ${count} 位居民需要补给` : '') });
     }
   } else if (job === 'pier' && input?.fishing) {
     const fishing = input.fishing;

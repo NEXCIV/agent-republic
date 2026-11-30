@@ -483,7 +483,7 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
       label: label + ' · ' + OUTINGS[group.outing].label, command: { ...command, requestId: randomUUID() } });
   }
   if (market?.canVisit && ((needs?.energy ?? 100) <= 60 || (needs?.hunger ?? 0) >= HUNGER_THRESHOLD)) {
-    for (const item of market.affordableFoods) {
+    for (const item of market.tripFoods) {
       choices.push({ id: 'market:go:' + item, label: '去市集买' + MARKET_ITEMS[item].label + ' · ' + MARKET_ITEMS[item].price + ' 张生活券',
         command: { action: 'goToMarket', requestId: randomUUID(), item } });
     }

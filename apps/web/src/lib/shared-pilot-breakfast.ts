@@ -157,7 +157,7 @@ function suggestedOpening(last: Report | undefined, site: StallSite, item: Marke
 }
 
 export function chooseStall<T extends ReturnType<typeof stallView>>(stores: readonly T[], workplace: WorkplaceState | undefined,
-  at: number, energy: number, hunger: number) {
+  at: number, energy: number, hunger: number, noMarketOption = false) {
   const stockPrice = foodStock(workplace, 'bread') > 0 ? MARKET_ITEMS.bread.price
     : foodStock(workplace, 'fruit') > 0 ? MARKET_ITEMS.fruit.price : Infinity;
   const quoted = stores.filter(store => store.active?.status === 'open');
@@ -166,8 +166,8 @@ export function chooseStall<T extends ReturnType<typeof stallView>>(stores: read
     const benefit = Math.min(hunger, food.satiety) / 70 + Math.min(100 - energy, food.recovery) / 80;
     return store.active!.price + (store.walkSeconds ?? Infinity) / 26 - benefit;
   };
-  return quoted.filter(store => store.order && store.active!.price <= stockPrice
+  return quoted.filter(store => store.order && (noMarketOption || store.active!.price <= stockPrice)
     && at + (store.walkSeconds! + 2) * 1000 < store.active!.closesAt
-    && (quoted.length > 1 || store.active!.site !== 'market' || store.walkSeconds! <= 15))
+    && (noMarketOption || quoted.length > 1 || store.active!.site !== 'market' || store.walkSeconds! <= 15))
     .sort((a, b) => score(a) - score(b))[0];
 }

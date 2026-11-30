@@ -582,7 +582,8 @@ for (const reversed of [false, true]) sqliteTest('replays resident demand with a
       writeFileSync(t.file, baseline);
       t.advanceTo(saved.serverTime);
       await send(shopper, { action: 'setRoutine', enabled: true });
-      t.tick();
+      expect((await own(shopper)).routine.next.command?.action).not.toBe('goToMarket');
+      await send(shopper, { action: 'goToMarket', item: 'fruit' });
       const trip = (await own(shopper)).market.visit;
       expect(trip).toMatchObject({ item: 'fruit' });
       t.advanceTo(trip.arrivesAt);
@@ -779,6 +780,125 @@ sqliteTest('makes a restock depend on a separate resident delivering a crate fro
         expect((await t.change(blocked, clerk.cookie)).ok).toBe(false);
       }
     }
+  } finally { t.close(); }
+});
+
+sqliteTest('remembers an empty shelf, redirects the customer, and buys only after a real delivery and restock', async () => {
+  const t = city();
+  try {
+    const clerk = await t.claim('岑青', 'service');
+    const courier = await t.claim('望川', 'builder');
+    const customer = await t.claim('小禾', 'citizen');
+    const send = async (cookie: string, command: object, status = 200) => {
+      const result = await t.change({ requestId: randomUUID(), ...command }, cookie);
+      expect(result.status, await result.text()).toBe(status);
+    };
+    const own = async (cookie: string) => (await t.get(cookie)).ownLife;
+    const shelves = async () => (await t.get()).life.workplaces.market;
+    const shelf = async () => (await shelves()).find((item: { id: string }) => item.id === 'fruit');
+    await send(clerk.cookie, { action: 'applyJob', jobId: 'market' });
+    await send(courier.cookie, { action: 'applyJob', jobId: 'works' });
+    await send(customer.cookie, { action: 'applyJob', jobId: 'cafe' });
+    const initial = (await t.get()).serverTime;
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+    t.restart();
+    const db = new DatabaseSync(t.file);
+    try {
+      db.prepare(`UPDATE shared_pilot_social SET state=json_set(state,
+        '$.life.workplaces.foodStock', json('{"bread":0,"fruit":0}'), '$.life.workplaces.foodReserve', json('{"bread":0,"fruit":0}'),
+        '$.life.routines.P3.hungerClock', json_object('at', ?, 'value', 67))`).run(initial);
+    } finally { db.close(); }
+
+    await send(customer.cookie, { action: 'goToMarket', item: 'fruit' });
+    const failed = (await own(customer.cookie)).market.visit;
+    t.advanceTo(failed.arrivesAt);
+    await send(customer.cookie, { action: 'marketSupply', visitId: failed.id, revision: failed.revision, choice: 'take' }, 409);
+    await send(customer.cookie, { action: 'marketSupply', visitId: failed.id, revision: failed.revision, choice: 'leave' });
+    expect(await shelf()).toMatchObject({ waiting: 0, stock: 0, reserve: 0 });
+    const branchAt = failed.arrivesAt + 91_000;
+    t.advanceTo(branchAt);
+    await send(customer.cookie, { action: 'setRoutine', enabled: true });
+    t.restart();
+    const baseline = readFileSync(t.file);
+
+    for (const deliver of [false, true]) {
+      t.restart();
+      writeFileSync(t.file, baseline);
+      t.advanceTo(branchAt);
+      const buyer = () => own(customer.cookie);
+      const seller = () => own(clerk.cookie);
+      expect((await buyer()).market.visit).toMatchObject({ id: failed.id, result: 'left', unfilled: true });
+      expect((await buyer()).market.tripFoods).toEqual([]);
+      expect((await buyer()).routine.next.command?.action).not.toBe('goToMarket');
+      if (!deliver) {
+        for (let elapsed = 0; elapsed <= 4 * 60_000; elapsed += 20_000) {
+          t.advanceTo(branchAt + elapsed);
+          t.tick();
+        }
+        expect((await buyer()).market.visit).toMatchObject({ id: failed.id, result: 'left' });
+        expect((await buyer()).routine.entries.some((entry: { text: string; at: number }) => entry.at > branchAt && !entry.text.includes('市集'))).toBe(true);
+        expect((await own(courier.cookie)).delivery.current).toBeUndefined();
+        expect(await shelf()).toMatchObject({ stock: 0, reserve: 0 });
+        const { key } = await (await t.change({ action: 'issue' }, customer.cookie)).json();
+        const observation = await (await t.agent(key)).json();
+        expect(model.modelChoices(observation).some(choice => choice.command?.action === 'goToMarket')).toBe(false);
+        continue;
+      }
+
+      await send(courier.cookie, { action: 'setRoutine', enabled: true });
+      expect((await own(courier.cookie)).routine.next).toMatchObject({ command: { action: 'acceptSupplyDelivery', item: 'fruit' } });
+      t.tick();
+      const pickup = (await own(courier.cookie)).delivery.current;
+      expect(pickup).toMatchObject({ item: 'fruit', stage: 'toPier' });
+      await send(clerk.cookie, { action: 'acceptSupplyDelivery', item: 'fruit' }, 409);
+      t.advanceTo(pickup.arrivesAt);
+      t.tick();
+      const delivery = (await own(courier.cookie)).delivery.current;
+      expect(delivery.stage).toBe('toMarket');
+      expect(await shelf()).toMatchObject({ stock: 0, reserve: 0 });
+      t.advanceTo(delivery.arrivesAt);
+      expect(await shelf()).toMatchObject({ stock: 0, reserve: 5 });
+      expect((await buyer()).market.tripFoods).toEqual([]);
+      await send(clerk.cookie, { action: 'startShift' });
+      await send(clerk.cookie, { action: 'setRoutine', enabled: true });
+      const shift = (await t.get()).life.careers['01'].shift;
+      t.advanceTo(shift.arrivesAt);
+      expect((await seller()).routine.next.command).toMatchObject({ action: 'workShift', task: { kind: 'market', item: 'fruit' } });
+      expect((await buyer()).market.visit.id).toBe(failed.id);
+      const beforePurchase = (await buyer()).budget.balance;
+      t.tick();
+      expect(await shelf()).toMatchObject({ stock: 5, reserve: 0 });
+      const browsing = await buyer();
+      expect(browsing.routine.entries.at(-1)).toMatchObject({ reason: expect.stringContaining('已上架') });
+      const retry = browsing.market.visit;
+      expect(retry.id).not.toBe(failed.id);
+      t.advanceTo(retry.arrivesAt);
+      t.tick();
+      expect((await buyer()).market.visit).toMatchObject({ item: 'fruit', result: 'supplied', paid: 7 });
+      expect((await buyer()).budget.balance).toBe(beforePurchase - 7);
+      expect(await shelf()).toMatchObject({ stock: 4, reserve: 0 });
+    }
+
+    t.restart();
+    writeFileSync(t.file, baseline);
+    t.advanceTo(branchAt);
+    const fixture = new DatabaseSync(t.file);
+    try {
+      fixture.exec("UPDATE shared_pilot_social SET state=json_set(state, '$.life.workplaces.foodReserve.bread', 1)");
+    } finally { fixture.close(); }
+    const stallOwner = await t.claim('阿杉', 'service');
+    await send(stallOwner.cookie, { action: 'openStall', site: 'plaza', item: 'bread', quantity: 1, price: 3, minutes: 2 });
+    const stall = (await t.get()).life.storefronts.plaza;
+    t.advanceTo(stall.opensAt + 1);
+    expect((await own(customer.cookie)).routine.next.command).toMatchObject({ action: 'visitStall', stallId: stall.id });
+    t.tick();
+    const travel = (await t.get()).residents.find((row: { residentId: string }) => row.residentId === 'P3').movement;
+    expect(travel.locationLabel).toBe('广场摊位');
+    t.advanceTo(travel.arrivesAt + 1);
+    t.tick();
+    const purchase = await own(customer.cookie);
+    expect(purchase.stall.purchase).toMatchObject({ site: 'plaza', paid: 3 });
+    expect(purchase.market.visit).not.toHaveProperty('unfilled');
   } finally { t.close(); }
 });
 

@@ -1,6 +1,6 @@
 import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
-import { foodSchema, foodReserve, foodStock, MARKET_ITEMS, type MarketFood, type WorkplaceState } from './shared-pilot-workplaces';
+import { foodSchema, foodReserve, foodStock, MARKET_ITEMS, type FoodDemand, type MarketFood, type WorkplaceState } from './shared-pilot-workplaces';
 
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 const deliveryId = z.string().uuid();
@@ -39,7 +39,7 @@ export function supplyOrders(deliveries: SupplyDeliveries | undefined, workplace
 }
 
 export function supplyView(deliveries: SupplyDeliveries | undefined, workplace: WorkplaceState | undefined,
-  actor: Resident, at: number, free: boolean, tripComplete: (tripId: string) => boolean) {
+  actor: Resident, at: number, free: boolean, tripComplete: (tripId: string) => boolean, requests: FoodDemand, waiting: FoodDemand) {
   const current = deliveries?.[actor];
   const orders = supplyOrders(deliveries, workplace, at);
   const options: { label: string; command: Command }[] = [];
@@ -49,10 +49,13 @@ export function supplyView(deliveries: SupplyDeliveries | undefined, workplace: 
       options.push({ label: '放弃委托', command: { action: 'cancelSupplyDelivery', deliveryId: current.id } });
     }
   } else if (free) {
-    for (const order of orders) {
-      if (!order.assigned) options.push({ label: '接单 · ' + MARKET_ITEMS[order.item].label,
-        command: { action: 'acceptSupplyDelivery', item: order.item } });
+    const demand = (item: MarketFood) => (requests[item] ?? 0) + (waiting[item] ?? 0);
+    const available = orders.filter(order => !order.assigned).sort((a, b) => demand(b.item) - demand(a.item));
+    for (const { item } of available) {
+      const count = demand(item);
+      options.push({ label: '接单 · ' + MARKET_ITEMS[item].label + (count ? ' · ' + count + ' 位居民需要补给' : ''),
+        command: { action: 'acceptSupplyDelivery', item } });
     }
   }
-  return { current, orders, options };
+  return { current, orders, options, requests, waiting };
 }
