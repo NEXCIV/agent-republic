@@ -9,6 +9,9 @@ export const CITY_PLACES = {
   pier: '北岸码头', center: 'Agent 中心', residence: '花园住宅',
 } as const;
 
+export const NEXCIV_EXCHANGE_NAME = 'NEXCIV 交易所';
+export const SHARED_CITY_PLACES = { ...CITY_PLACES, governance: NEXCIV_EXCHANGE_NAME } as const;
+
 export type CityRegion = 'north' | 'east' | 'west' | 'shore' | 'research' | 'residential';
 export type CityDestination = { place: string } | { x: number; z: number };
 export type CityRoute = {

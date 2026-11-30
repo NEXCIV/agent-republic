@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { CITY_PLACES } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
 import { CITY_JOBS } from './shared-pilot-life';
 import { isStatusQuestion, noteWords, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import type { SharedPilotStore } from './shared-pilot-store';

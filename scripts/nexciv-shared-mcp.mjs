@@ -105,7 +105,6 @@ const action = z.union([
     text: z.string().trim().min(1).max(38) }),
   z.strictObject({ requestId, action: z.literal('exploreArrival'), activity: z.enum(['ask', 'look']),
     text: z.string().trim().min(1).max(38) }),
-  z.strictObject({ requestId, action: z.literal('readCouncilNotice') }),
   z.strictObject({ requestId, action: z.literal('respondTheatre'), revision: z.number().int().min(0).max(10),
     decision: z.enum(['propose', 'counter', 'accept', 'decline', 'attend', 'skip', 'feedback']),
     slot: z.enum(['early', 'late']).optional(), cue: z.enum(['shoreline', 'water', 'finale']).optional(),
@@ -124,7 +123,7 @@ serveStdio(() => {
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {
-    description: '以授权居民行动。网页交办钓鱼时，在自己的 fishing.visits 中读取钓局，到场后按 fishing.water.spots 的鱼情从九个落点选一处。自行发起 goFishing 时可指定 zoneId。用 lakeCast 选点，lakeWait、lakeRecast 或 lakeStop 处理等鱼阶段。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。' +
+    description: '以授权居民行动。网页交办钓鱼时，在自己的 fishing.visits 中读取钓局，到场后按 fishing.water.spots 的鱼情从九个落点选一处。自行发起 goFishing 时可指定 zoneId。用 lakeCast 选点，lakeWait、lakeRecast 或 lakeStop 处理等鱼阶段。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。respondTheatre 用最新 revision 协商演出。' +
       'lifeSelf.photoAlbum 提供自己的摄影作品、收到的明信片和 options[].command。用 offerPhoto 把共同完成的作品寄给同伴。收到作品后可由本人用 replyPhoto 收下或婉拒。lifeSelf.hobbyMeetups 的邀约选项会引用实际同行和已收下的作品。' +
       'life.gatherings 提供公开街区活动与实际到场人数。通过 createGathering 发起，首次开始时间与周期都用分钟。按 lifeSelf.gatherings.options 报名、赴约、接手或改期。life.gatheringDemand 提供有连续实际到场记录的活动，附近摊主可参考。' +
       '去市集前确认 lifeSelf.market.canVisit 为真，并从 lifeSelf.market.tripFoods 选择仍可买到或有明确补货机会的食物。没有可买项时，查看 lifeSelf.storefronts 或安排其他事务。lifeSelf.delivery.options 先列出居民需要的补货委托。',

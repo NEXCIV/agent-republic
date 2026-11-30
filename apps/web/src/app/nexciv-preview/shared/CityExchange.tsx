@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import Link from 'next/link';
 import { JOIN_CITY } from '../../../lib/site-routes';
-import { EXCHANGE_ASSETS, EXCHANGE_GROUP_IDS, EXCHANGE_GROUPS, EXCHANGE_SYMBOLS_BY_GROUP, type ExchangeSymbol } from '../../../lib/shared-pilot-exchange-assets';
-import type { Candle } from '../../../lib/shared-pilot-exchange-market';
+import { NEXCIV_EXCHANGE_NAME } from '../../../lib/city-movement';
+import { EXCHANGE_ASSETS, EXCHANGE_GROUP_IDS, EXCHANGE_GROUPS, EXCHANGE_SYMBOLS_BY_GROUP, type ExchangeGroup, type ExchangeSymbol } from '../../../lib/shared-pilot-exchange-assets';
+import type { Candle, ExchangeMarket } from '../../../lib/shared-pilot-exchange-market';
 import type { ExchangeAction, ExchangeTrade, ExchangeView } from '../../../lib/shared-pilot-exchange';
 import type { SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
 import { CityGlyph } from '../CityGlyph';
@@ -19,6 +20,11 @@ const smallPrice = new Intl.NumberFormat('en-US', { maximumFractionDigits: 5, mi
 const price = (value: number) => (value < 10 ? smallPrice : number).format(value);
 const money = (cents: number) => number.format(cents / 100) + ' 券';
 const actionText = { buy: '买入', sell: '卖出', hold: '观望' };
+const chartChange = (bars: Candle[]) => {
+  const last = bars.at(-1);
+  return last && bars[0] ? (last.close / bars[0].close - 1) * 100 : null;
+};
+const changeText = (change: number) => (change > 0 ? '+' : '') + change.toFixed(2) + '%';
 type Tab = 'review' | 'positions' | 'fund';
 type Policy = NonNullable<ExchangeView['account']>['policy'];
 type Transfer = Extract<ExchangeAction, { action: 'exchangeTransfer' }>;
@@ -28,6 +34,33 @@ function assetOptions(symbols: readonly ExchangeSymbol[]) {
     const { ticker, name } = EXCHANGE_ASSETS[symbol];
     return <option value={symbol} key={symbol}>{ticker === name ? ticker : ticker + ' · ' + name}</option>;
   });
+}
+
+function MarketList({ group, market, onOpen, lastRow, lastSymbol }: {
+  group: ExchangeGroup; market?: ExchangeMarket; onOpen: (symbol: ExchangeSymbol) => void;
+  lastRow: Ref<HTMLButtonElement>; lastSymbol: ExchangeSymbol | null;
+}) {
+  return <div className={styles.marketList}>
+    <div className={styles.listColumns} aria-hidden="true"><span>标的</span><span>最新收盘价</span><span>区间涨跌</span></div>
+    <ul className={styles.marketRows} aria-label={EXCHANGE_GROUPS[group] + '列表'}>
+      {EXCHANGE_SYMBOLS_BY_GROUP[group].map(symbol => {
+        const asset = EXCHANGE_ASSETS[symbol];
+        const bars = market?.bars[symbol] ?? [];
+        const quote = bars.at(-1);
+        const change = chartChange(bars);
+        const stale = market?.statuses[symbol] === 'stale';
+        return <li key={symbol}>
+          <button type="button" className={styles.marketRow} ref={symbol === lastSymbol ? lastRow : undefined} onClick={() => onOpen(symbol)}>
+            <span className={styles.instrument}><strong>{asset.ticker}</strong>{asset.name !== asset.ticker && <small>{asset.name}</small>}</span>
+            <span className={styles.listPrice}>{quote ? <>{price(quote.close)} <small>{asset.currency}</small>{stale && <small className={styles.delayed}>行情延迟</small>}</> : <small>等待行情</small>}</span>
+            <span data-direction={change === null || change === 0 ? undefined : change > 0 ? 'up' : 'down'}>
+              {change === null ? '—' : changeText(change)}
+            </span>
+          </button>
+        </li>;
+      })}
+    </ul>
+  </div>;
 }
 
 function MarketChart({ bars, trades, selected, onSelect }: {
@@ -83,11 +116,16 @@ function TradeReview({ trade }: { trade: ExchangeTrade }) {
 
 export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfile; onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const lastRow = useRef<HTMLButtonElement>(null);
   const transfer = useRef<Transfer | undefined>(undefined);
   const [state, setState] = useState<ExchangeView>();
   const [failure, setFailure] = useState('');
   const [disconnected, setDisconnected] = useState(false);
-  const [symbol, setSymbol] = useState<ExchangeSymbol>('BTC');
+  const [lastSymbol, setLastSymbol] = useState<ExchangeSymbol | null>(null);
+  const [showDetail, setShowDetail] = useState(false);
+  const symbol = showDetail ? lastSymbol : null;
+  const [group, setGroup] = useState<ExchangeGroup>('crypto');
   const [tab, setTab] = useState<Tab>('review');
   const [selected, setSelected] = useState<ExchangeTrade>();
   const [earlier, setEarlier] = useState<{ trades: ExchangeTrade[]; cursor: number | null }>();
@@ -95,6 +133,7 @@ export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfil
   const [submitting, setSubmitting] = useState(false);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => heading.current?.focus({ preventScroll: true }), []);
+  useEffect(() => { if (symbol) detailHeading.current?.focus(); else lastRow.current?.focus(); }, [symbol]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -118,25 +157,32 @@ export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfil
   }, [refresh]);
 
   const account = state?.account;
-  const asset = EXCHANGE_ASSETS[symbol];
-  const status = state?.market.statuses[symbol];
-  const liveBars = state?.market.bars[symbol] ?? [];
+  const asset = symbol ? EXCHANGE_ASSETS[symbol] : null;
+  const status = symbol ? state?.market.statuses[symbol] : undefined;
+  const liveBars = symbol ? state?.market.bars[symbol] ?? [] : [];
   const archived = Boolean(selected?.context.length && !liveBars.some(bar => bar.at === selected.fillQuoteAt));
   const bars = archived && selected ? selected.context : liveBars;
   const quote = bars.at(-1);
-  const first = bars.at(0);
-  const change = quote && first ? (quote.close / first.close - 1) * 100 : 0;
+  const change = chartChange(bars);
   const trades = account ? [...new Map([...account.trades, ...(earlier?.trades ?? [])].map(trade => [trade.id, trade])).values()] : [];
   const before = earlier ? earlier.cursor : account?.nextBefore;
-  const providerLabel = state?.market.source === 'demo' ? '模拟行情 · DEMO' : asset.provider === 'binance' ? '币安现货' : 'Kraken xStocks';
+  const providerLabel = state?.market.source === 'demo' ? '模拟行情 · DEMO' : (asset?.group ?? group) === 'crypto' ? '币安现货' : 'Kraken xStocks';
   const marketLabel = disconnected ? '交易所连接中断' : !state ? '读取行情' : state.sourceMismatch ? '存档行情来源不同'
     : providerLabel + (status === 'stale' ? ' · 行情延迟' : status === 'loading' ? ' · 等待行情' : '');
   function chooseSymbol(next: ExchangeSymbol) {
-    setSymbol(next);
+    setGroup(EXCHANGE_ASSETS[next].group);
+    setLastSymbol(next);
+    setShowDetail(true);
     setSelected(undefined);
   }
   function chooseTrade(trade: ExchangeTrade) {
-    setSelected(trade); setSymbol(trade.symbol); setTab('review');
+    chooseSymbol(trade.symbol);
+    setSelected(trade);
+    setTab('review');
+  }
+  function backToMarket() {
+    setShowDetail(false);
+    setSelected(undefined);
   }
 
   async function send(command: ExchangeAction) {
@@ -158,8 +204,6 @@ export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfil
   async function savePolicy(event: FormEvent) {
     event.preventDefault();
     if (editPolicy && await send({ action: 'exchangePolicy', requestId: crypto.randomUUID(), ...editPolicy })) {
-      setSymbol(editPolicy.symbol);
-      setSelected(undefined);
       setEditPolicy(undefined);
     }
   }
@@ -190,26 +234,26 @@ export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfil
 
   return <section className={styles.exchange} aria-labelledby="city-exchange-title">
     <header className={styles.header}>
-      <h2 id="city-exchange-title" tabIndex={-1} ref={heading}>城市交易所</h2>
+      <h2 id="city-exchange-title" tabIndex={-1} ref={heading}>{NEXCIV_EXCHANGE_NAME}</h2>
       <span className={styles.source} data-state={status}>{marketLabel} <small>模拟成交</small></span>
       <button type="button" onClick={onClose} aria-label="关闭交易所"><CityGlyph name="close" /></button>
     </header>
     <div className={styles.desk}>
       <div className={styles.market}>
-        <div className={styles.quote}>
-          <div className={styles.marketPicker}>
-            <div className={styles.switcher} role="group" aria-label="市场分类">{EXCHANGE_GROUP_IDS.map(group =>
-              <button type="button" key={group} aria-pressed={asset.group === group}
-                onClick={() => { const firstSymbol = EXCHANGE_SYMBOLS_BY_GROUP[group][0]; if (asset.group !== group && firstSymbol) chooseSymbol(firstSymbol); }}>{EXCHANGE_GROUPS[group]}</button>)}</div>
-            <select aria-label="行情标的" value={symbol} onChange={event => chooseSymbol(event.target.value as ExchangeSymbol)}>
-              {assetOptions(EXCHANGE_SYMBOLS_BY_GROUP[asset.group])}
-            </select>
+        {asset ? <>
+          <button type="button" className={styles.secondary} onClick={backToMarket}>‹ 返回标的列表</button>
+          <div className={styles.quote}>
+            <h3 tabIndex={-1} ref={detailHeading}>{asset.ticker}{asset.name !== asset.ticker && <small>{asset.name}</small>}</h3>
+            <time dateTime={quote ? new Date(quote.at).toISOString() : undefined}>{quote && (archived ? '成交回看 · ' : '') + stamp.format(quote.at)}</time>
           </div>
-          <small>{quote && (archived ? '成交回看 · ' : '') + stamp.format(quote.at)}</small>
-        </div>
-        <p className={styles.marketPrice}>{quote ? <>{price(quote.close)} <small>{asset.currency}</small> <span data-direction={change >= 0 ? 'up' : 'down'}>{change > 0 ? '+' : ''}{change.toFixed(2)}%</span></> : '—'}</p>
-        <MarketChart bars={bars} trades={trades.filter(trade => trade.symbol === symbol)} selected={selected} onSelect={chooseTrade} />
-        {archived && <button type="button" className={styles.secondary} onClick={() => setSelected(undefined)}>返回当前行情</button>}
+          <p className={styles.marketPrice}>{quote ? <>{price(quote.close)} <small>{asset.currency}</small> {change !== null && <span data-direction={change >= 0 ? 'up' : 'down'}>{changeText(change)}</span>}</> : '—'}</p>
+          <MarketChart bars={bars} trades={trades.filter(trade => trade.symbol === symbol)} selected={selected} onSelect={chooseTrade} />
+          {archived && <button type="button" className={styles.secondary} onClick={() => setSelected(undefined)}>返回当前行情</button>}
+        </> : <>
+          <div className={styles.switcher} role="group" aria-label="市场分类">{EXCHANGE_GROUP_IDS.map(category =>
+            <button type="button" key={category} aria-pressed={group === category} onClick={() => setGroup(category)}>{EXCHANGE_GROUPS[category]}</button>)}</div>
+          <MarketList group={group} market={state?.market} lastSymbol={lastSymbol} lastRow={lastRow} onOpen={chooseSymbol} />
+        </>}
         <nav className={styles.tabs} aria-label="交易账目">
           {([['positions', '我的持仓'], ['review', '交易复盘'], ['fund', '工资基金']] as const).map(([name, label]) =>
             <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{label}</button>)}
@@ -259,7 +303,7 @@ export function CityExchange({ profile, onClose }: { profile?: SharedPilotProfil
             <div><dt>交易可用</dt><dd>{money(account.cashCents)}</dd></div>
           </dl>
           <button className={styles.primary} type="button" disabled={state?.sourceMismatch} aria-expanded={Boolean(editPolicy)}
-            onClick={() => setEditPolicy(editPolicy ? undefined : { ...account.policy, symbol: account.policy.enabled ? account.policy.symbol : symbol })}>设置交易预算</button>
+            onClick={() => setEditPolicy(editPolicy ? undefined : { ...account.policy, symbol: account.policy.enabled ? account.policy.symbol : symbol ?? account.policy.symbol })}>设置交易预算</button>
           {editPolicy && <form onSubmit={savePolicy} className={styles.form}>
             <label><span id="exchange-policy-symbol-label">交易标的</span>
               <select aria-labelledby="exchange-policy-symbol-label" value={editPolicy.symbol} onChange={event => setEditPolicy({ ...editPolicy, symbol: event.target.value as ExchangeSymbol })}>

@@ -7,7 +7,7 @@ import { isLegacyResident, SHARED_PILOT_MAX_TURNS, SHARED_PILOT_PLACE_IDS, SHARE
 import { SharedPilotError, type SharedPilotStore } from './shared-pilot-store';
 import { availableSurveyIntents, meetingActive, nextSpeaker } from './shared-pilot-social';
 import { surveyActive, SURVEY_CHECKPOINTS, SURVEY_OBSERVATION_MS } from './shared-pilot-survey';
-import { CITY_PLACES } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
 import { COFFEE_MENU, coffeeCanSip, type CafeTalk, type DrinkCoffee, type OrderCoffee } from './shared-pilot-cafe';
 import { WORKS_CHECKS, worksBriefActive, type InspectWorks } from './shared-pilot-works';
 import type { GoFishing } from './shared-pilot-fishing';
@@ -19,7 +19,7 @@ import { OUTINGS } from './shared-pilot-hobby-routes';
 import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles';
 import { isStatusQuestion, noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
-import { theatreActionLabel, type CouncilRead, type SharedTheatreAction } from './shared-pilot-civic';
+import { theatreActionLabel, type SharedTheatreAction } from './shared-pilot-civic';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_LABELS } from './shared-pilot-breakfast';
 import { HUNGER_THRESHOLD } from './shared-pilot-routine';
 import { MARKET_ITEMS } from './shared-pilot-workplaces';
@@ -30,7 +30,7 @@ import { peerTalkSchema } from './shared-pilot-dialogue';
 export type ModelConfig = { endpoint: URL; model: string; apiKey: string };
 export type ModelObservation = ReturnType<SharedPilotStore['observe']>;
 type Command = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | GoFishing
-  | ExplorationAction | BenchRest | CouncilRead | SharedTheatreAction | LakeDecision | LifeAction;
+  | ExplorationAction | BenchRest | SharedTheatreAction | LakeDecision | LifeAction;
 type Speech = Pick<Extract<SharedPilotSocialRequest, { text: string }>, 'text' | 'surveyIntent'>;
 type PeerChoice = ModelObservation['lifeSelf']['dialogueActions'][number];
 const peerDecisionSchema = peerTalkSchema.pick({ text: true, planPlace: true, planDecision: true });
@@ -313,13 +313,9 @@ function availableModelChoices(observation: ModelObservation, canAskCafe: boolea
   choices.push(...hobbyChoices);
   const followUp = first?.phase === 'followUp';
   const prefix = followUp ? 'visit:' : '';
-  const noticeRead = observation.council.events.some(event => event.residentId === actor);
-  if (own.place === 'governance' && !noticeRead) {
-    add('council:read', '走到公告栏阅读议事公告', { action: 'readCouncilNotice', requestId: randomUUID() });
-  }
   const theatre = observation.theatre;
   for (const { residentId, ...option } of theatre.availableActions) {
-    if (residentId !== actor || (option.decision === 'propose' && own.place !== 'forum' && !(noticeRead && own.place === 'governance'))) continue;
+    if (residentId !== actor || (option.decision === 'propose' && own.place !== 'forum')) continue;
     add(`theatre:${theatre.revision}:${option.decision}:${option.slot ?? option.cue ?? ''}:${option.response ?? ''}`,
       theatreActionLabel(option), { action: 'respondTheatre', requestId: randomUUID(), revision: theatre.revision, ...option });
   }
@@ -605,7 +601,6 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
     welcomeWish: canSpeakPublicly ? wishDirection : welcome,
     nearby: observation.nearby,
     lastBenchRest: observation.recentRest,
-    councilAgenda: observation.council.events.some(event => event.residentId === observation.viewerResidentId) ? observation.council.agenda : undefined,
     theatre: { phase: observation.theatre.phase, offer: observation.theatre.offer, booking: observation.theatre.booking,
       travelSeconds: isLegacyResident(observation.viewerResidentId) ? observation.theatre.residents[observation.viewerResidentId].travelSeconds : undefined },
     choices: choices.map(({ id, label, speech, exploration, peer }) => ({ id, label, surveyIntents: speech?.surveyIntents, exploration, peer })),

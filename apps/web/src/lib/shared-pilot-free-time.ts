@@ -1,5 +1,5 @@
 import type { SharedPilotMoveRequest, SharedPilotPlaceId, SharedPilotResidentId } from '@agent-republic/domain';
-import { CITY_PLACES, type CityDestination } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES, type CityDestination } from './city-movement';
 import { hobbyDuration, makeHobbyActivity, type OwnHobbyView } from './shared-pilot-hobbies';
 
 export const IDLE_PAUSE_MS = 12_000;

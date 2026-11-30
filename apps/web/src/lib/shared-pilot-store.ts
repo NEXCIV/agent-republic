@@ -7,7 +7,7 @@ import {
   type SharedPilotPlaceId, type SharedPilotResidentId,
 } from '@agent-republic/domain';
 import { CAFE_BENCH_FRONT, CAFE_HOST, type CityPoint } from './cafe-geometry';
-import { CITY_PLACES, positionOnWalk, type CityDestination, type CityWalk } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES, positionOnWalk, type CityDestination, type CityWalk } from './city-movement';
 import { CITY_MAP, dockArrivalPoint, planCityWalk, residentialArrivalPoint, sharedArrivalPoint } from './city-navigation';
 import { advanceSocial, emptySocialState, CAFE_MEETING_GROUPS, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';

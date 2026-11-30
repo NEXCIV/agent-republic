@@ -5,7 +5,7 @@ import { availableSurveyIntents, meetingActive, nextSpeaker, type SharedMeeting 
 import { SURVEY_CHECKPOINTS, SURVEY_OBSERVATION_MS, surveyActive } from './shared-pilot-survey';
 import type { SharedPilotProfile, SharedPilotProfileDraft } from './shared-pilot-profiles';
 import { chooseModelAction, SharedPilotModelRun, type ModelConfig } from './shared-pilot-model';
-import { CITY_PLACES } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
 import type { CafeTalk, DrinkCoffee, OrderCoffee } from './shared-pilot-cafe';
 import { worksBriefActive, type CancelWorksGoal, type InspectWorks, type SurveyWorksSite, type WorksGoalAction, type WorksTalk } from './shared-pilot-works';
 import type { FishingTalk, GoFishing } from './shared-pilot-fishing';
@@ -14,7 +14,7 @@ import type { ExplorationAction } from './shared-pilot-exploration';
 import type { ResolvePlayerNote, SubmitPlayerNote } from './shared-pilot-notes';
 import { ruleNoteReply } from './shared-pilot-rule-notes';
 import type { BenchRest } from './shared-pilot-bench';
-import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
+import type { SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
 import { PIER_FISHER, cityNpc } from './shared-pilot-city-npc';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from './shared-pilot-routine';
@@ -25,7 +25,7 @@ type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
 export type SharedAgentCommand = SharedPilotMoveRequest | SharedPilotSocialRequest | SharedPilotSurveyRequest
   | OrderCoffee | DrinkCoffee | CafeTalk | InspectWorks | WorksTalk | WorksGoalAction | GoFishing | LakeDecision | FishingTalk | ExplorationAction
-  | ResolvePlayerNote | BenchRest | CouncilRead | SharedTheatreAction | LifeAction | { action: 'observe' };
+  | ResolvePlayerNote | BenchRest | SharedTheatreAction | LifeAction | { action: 'observe' };
 const PREFERENCES: Record<SharedPilotResidentId, readonly SharedPilotPlaceId[]> = {
   '01': ['plaza', 'governance', 'cafe', 'works'],
   '02': ['cafe', 'works', 'plaza', 'governance'],
@@ -120,9 +120,6 @@ export class SharedPilotRuntime {
     const result = this.store.lifeAction(session, command, residents);
     this.start();
     return result;
-  }
-  readCouncilNotice(session: string, residents: readonly SharedPilotResidentId[], command: CouncilRead) {
-    return this.store.readCouncilNotice(session, command, residents);
   }
   theatreAction(session: string, residents: readonly SharedPilotResidentId[], command: SharedTheatreAction) {
     return this.store.theatreAction(session, command, residents);
@@ -304,8 +301,6 @@ export class SharedPilotRuntime {
         return this.store.decideFishing(token, command);
       case 'restAtBench':
         return this.store.restAtBench(token, command);
-      case 'readCouncilNotice':
-        return this.store.readCouncilNotice(token, command);
       case 'respondTheatre':
         return this.store.theatreAction(token, command);
       case 'fishingTalk':

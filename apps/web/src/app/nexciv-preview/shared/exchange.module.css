@@ -37,16 +37,35 @@
 .agent h3 { font-size: 16px; margin-bottom: 15px; }
 .agent p, .recordList p { color: var(--muted); line-height: 1.5; font-size: 13px; }
 .agent a { color: #f5d78a; }
-.quote { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.quote small { color: var(--muted); font-size: 12px; text-align: right; }
-.marketPicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.marketPicker select { min-height: 36px; max-width: 100%; background: #252729; color: var(--ink); border: 1px solid var(--frame); border-radius: 5px; padding: 6px 8px; font-size: 13px; }
+.quote { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.quote h3 { margin: 0; font-size: 20px; }
+.quote small { margin-left: 8px; }
+.quote :is(time, small) { color: var(--muted); font-size: 12px; }
 .switcher { display: inline-flex; gap: 4px; padding: 3px; background: #242628; border-radius: 8px; }
-.header button, .switcher button, .tabs button, .trade button, .secondary {
+.header button, .switcher button, .tabs button, .trade button, .marketRow, .secondary {
   color: var(--ink); background: none; border: 1px solid transparent; border-radius: 5px; cursor: pointer;
 }
 .switcher button, .tabs button, .secondary { padding: 7px 12px; font-size: 13px; min-height: 35px; }
 .switcher button[aria-pressed="true"] { background: #c8a2592e; border-color: var(--frame); color: #ffdfa0; }
+.marketList { margin-block: 15px 13px; }
+.marketRows { margin: 0; padding: 0; list-style: none; }
+.marketRow, .listColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(86px, 1fr) minmax(56px, .55fr);
+  align-items: center;
+  gap: 10px;
+  padding-inline: 10px;
+  text-align: right;
+}
+.marketRow > :first-child, .listColumns > :first-child { text-align: left; }
+.listColumns { padding-block: 4px 8px; color: var(--muted); font-size: 12px; }
+.marketRows li { border-top: 1px solid #ffffff15; }
+.marketRow { width: 100%; min-height: 50px; padding-block: 6px; font: inherit; }
+.marketRow:hover, .marketRow:focus-visible { background: #c8a25914; }
+.instrument strong { display: block; color: #f6e6bd; }
+.marketRow small { color: var(--muted); font-size: 12px; }
+.marketRow .delayed { display: block; color: #ffbf8c; }
+.listPrice { overflow-wrap: anywhere; }
 .marketPrice { margin: 14px 0 5px; font-size: clamp(25px, 3vw, 43px); font-weight: 720; letter-spacing: -.036em; line-height: 1.1; }
 .marketPrice small { font-size: .43em; color: var(--muted); letter-spacing: 0; }
 .marketPrice span { font-size: .36em; letter-spacing: 0; display: inline-block; margin-left: 6px; }

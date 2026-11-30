@@ -10,7 +10,7 @@ import { CAFE_BENCH, CAFE_COUNTER, CAFE_HOST, CAFE_STALL, createCafePaving, crea
 import { createMarketGreeting } from './marketGreeting';
 import { COUNCIL_DEMO_AGENDA, COUNCIL_NOTICE_BOARD, COUNCIL_NOTICE_HEADING, COUNCIL_SURVEY_RECEIPT, LIGHTING_PILOT_STATUS } from '../../lib/council-notice';
 import type { CafeSnapshot } from '../../lib/cafe-life';
-import { cityWalkTiming, type CityMovement, type CityObservation, type CityRegion } from '../../lib/city-movement';
+import { NEXCIV_EXCHANGE_NAME, cityWalkTiming, type CityMovement, type CityObservation, type CityRegion } from '../../lib/city-movement';
 import type { CityPoint } from '../../lib/cafe-geometry';
 import type { SharedPilotView } from '../../lib/shared-pilot-runtime';
 import { SHARED_AVATARS, latestResidentActivity, type SharedPilotAvatar } from '../../lib/shared-pilot-profiles';
@@ -377,6 +377,34 @@ function addCenterNameplate(asset: THREE.Object3D) {
   building.add(frame);
   // Keep the source placement, including its scale, when the near mesh replaces the district mesh.
   asset.attach(frame);
+}
+
+function addExchangeNameplate(building: THREE.Object3D) {
+  const face = document.createElement('canvas');
+  face.width = 1024;
+  face.height = 112;
+  const brush = face.getContext('2d');
+  if (!brush) return;
+  brush.fillStyle = '#221f1a';
+  brush.fillRect(0, 0, face.width, face.height);
+  brush.fillStyle = '#f3db9e';
+  brush.font = '700 79px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+  brush.textAlign = 'center';
+  brush.textBaseline = 'middle';
+  brush.fillText(NEXCIV_EXCHANGE_NAME, face.width / 2, face.height / 2, 970);
+
+  const texture = new THREE.CanvasTexture(face);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const front = new THREE.MeshStandardMaterial({
+    map: texture, roughness: .72, emissiveMap: texture, emissive: '#ffffff', emissiveIntensity: .3,
+  });
+  const casing = new THREE.MeshStandardMaterial({ color: '#27231c', roughness: .62 });
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(7.6, .83, .69), [casing, casing, casing, casing, front, casing]);
+  sign.name = 'NEXCIV_Exchange_Nameplate';
+  // Mount against the baked lettering and bring the face in front of the overhanging cornice.
+  sign.position.set(.45, 9.25, 10.33);
+  building.add(sign);
 }
 
 function addCouncilNotice(asset: THREE.Object3D) {
@@ -793,6 +821,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   }
 
   function registerLandmark(id: WalkLandmarkId, root: THREE.Object3D) {
+    if (sharedMode && id === 'governance') addExchangeNameplate(root);
     if (!callbacks.onSelect) return;
     const meshes: THREE.Mesh[] = [];
     root.traverse((node) => {
@@ -2316,7 +2345,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       details.set(kind, asset);
       street.add(asset);
       if (kind === 'works') footGround.add(asset);
-      if (kind !== 'street') registerLandmark(kind === 'hall' ? 'governance' : kind, asset);
+      if (kind === 'hall') registerLandmark('governance', asset.children[0] ?? asset);
+      else if (kind !== 'street') registerLandmark(kind, asset);
       if (kind !== 'street' && kind !== 'market') {
         asset.visible = false;
         return;
@@ -2421,8 +2451,10 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       navigation.connect('plazaNorth', 'governance', layout);
       north = city.scene;
       prepareEnvironment(north, streetAnisotropy);
-      updateCouncilNotice = addCouncilNotice(north);
-      updateCouncilReceipt();
+      if (!sharedMode) {
+        updateCouncilNotice = addCouncilNotice(north);
+        updateCouncilReceipt();
+      }
       street.add(north);
       softenRetailWindows(north);
       registerRetail(north);

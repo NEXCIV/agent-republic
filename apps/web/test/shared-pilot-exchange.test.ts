@@ -67,6 +67,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('keeps an autonomous simul
     expect(Object.keys(starter.market.bars)).toEqual(['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK', 'AAPLX', 'NVDAX', 'TSLAX', 'SPYX', 'QQQX']);
     const alice = await claim('林川');
     const bob = await claim('阿穗');
+    expect((await send({ action: 'readCouncilNotice', requestId: randomUUID() }, alice)).status).toBe(400);
     const transfer = { action: 'exchangeTransfer', requestId: randomUUID(), direction: 'deposit', tickets: 6 };
     expect((await send(transfer)).status).toBe(401);
     expect((await send(transfer, alice, 'https://example.org')).status).toBe(403);

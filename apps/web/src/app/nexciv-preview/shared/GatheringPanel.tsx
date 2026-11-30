@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
-import { CITY_PLACES } from '../../../lib/city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from '../../../lib/city-movement';
 import { OUTINGS, type Outing } from '../../../lib/shared-pilot-hobby-routes';
 import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { useLifeAction, type OwnLifeView } from './CityLifePanel';

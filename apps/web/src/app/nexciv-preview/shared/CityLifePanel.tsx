@@ -12,7 +12,7 @@ import { LIFE_GOALS, RUNS_WITH_BUDDY, type LifeGoal } from '../../../lib/shared-
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS, type MarketFood } from '../../../lib/shared-pilot-workplaces';
 import { LAKE_ZONES } from '../../../lib/north-lake';
-import { CITY_PLACES } from '../../../lib/city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from '../../../lib/city-movement';
 import { encounterLabel } from '../../../lib/shared-pilot-neighbors';
 import { HOBBY_PHOTO_SPOTS } from '../../../lib/shared-pilot-hobby-routes';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';

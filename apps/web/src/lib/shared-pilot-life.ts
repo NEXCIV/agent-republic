@@ -2,7 +2,7 @@ import { SHARED_PILOT_PROVENANCE, sharedPilotMoveRequestSchema, type SharedPilot
 import { z } from 'zod';
 import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
-import { CITY_PLACES, type CityDestination } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES, type CityDestination } from './city-movement';
 import { freeTimeChoices, IDLE_PAUSE_MS } from './shared-pilot-free-time';
 import { chooseAutonomousHobby, emptyHobbies, hobbyActions, hobbyProjection, ownHobby, selectSocialStyle, type HobbyCommand, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { advanceMeetups, applyMeetup, emptyMeetups, hobbyMeetupActions, meetupView, type MeetupState } from './shared-pilot-hobby-meetups';

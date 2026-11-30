@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode, RefObject } from 'react';
-import { CITY_PLACES } from '../../lib/city-movement';
+import { CITY_PLACES, SHARED_CITY_PLACES } from '../../lib/city-movement';
 import { CITY_NPC } from '../../lib/shared-pilot-city-npc';
 import type { AgentReport, FollowId, WalkLandmarkId, WalkSelection } from './walk';
 import { WORKS_MANAGER } from './CityVisitPanel';
@@ -18,8 +18,8 @@ const LANDMARKS = {
   center: { area: '研究区', description: '西北研究街区的地标，毗邻研究步道与阅览室。' },
 } satisfies Record<WalkLandmarkId, { area: string; description: string }>;
 
-export function landmarkName(id: WalkLandmarkId) {
-  return id === 'west-pool' ? '西区喷泉步道' : CITY_PLACES[id];
+export function landmarkName(id: WalkLandmarkId, shared = false) {
+  return id === 'west-pool' ? '西区喷泉步道' : (shared ? SHARED_CITY_PLACES : CITY_PLACES)[id];
 }
 
 const RESIDENTS: Record<FollowId, string> = { '01': '城市居民', '02': '建设工人', '03': '研究人员' };
@@ -37,6 +37,7 @@ function residentActivity(report?: AgentReport) {
 
 type Props = {
   className?: string;
+  shared?: boolean;
   selection: WalkSelection | null;
   open: boolean;
   sceneState: 'loading' | 'ready' | 'fallback';
@@ -59,7 +60,7 @@ type Props = {
   onFocus: (selection: WalkSelection) => void;
 };
 
-export function CityExplorer({ className, selection, open, sceneState, focusActive, followResident, residentReport, residentActivityLabel, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
+export function CityExplorer({ className, shared = false, selection, open, sceneState, focusActive, followResident, residentReport, residentActivityLabel, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
   if (!open) return null;
 
   const landmark = selection?.kind === 'building' ? LANDMARKS[selection.id] : undefined;
@@ -69,7 +70,7 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
   const person = manager ? { name: '现场管理员', place: '公共建设中心', action: '聚焦管理员', present: managerPresent }
     : vendor ? { name: CAFE_VENDOR_NAME, place: '咖啡街', action: '查看摊位', present: cafeVendor }
       : angler ? { name: PIER_ANGLER_NAME, place: '北岸码头', action: '查看钓位', present: pierAngler } : undefined;
-  const name = selection?.kind === 'building' ? landmarkName(selection.id)
+  const name = selection?.kind === 'building' ? landmarkName(selection.id, shared)
     : selection?.kind === 'resident' ? residentNames?.[selection.id] ?? `${selection.id} 号居民` : person?.name ?? '地点与居民';
   const marketGuest = selection?.kind === 'resident' && selection.id === '02' && workerStatus !== undefined;
   const canFocus = sceneState === 'ready' && (selection?.kind === 'building' || person?.present || (marketGuest && workerStatus)
@@ -100,8 +101,8 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
       <h3>地标</h3>
       <ul aria-label="地标">
         {(Object.keys(LANDMARKS) as WalkLandmarkId[]).map((id) => <li key={id}>
-          <button type="button" aria-label={landmarkName(id)} onClick={() => onSelect({ kind: 'building', id })}>
-            <span>{landmarkName(id)}</span><small>{LANDMARKS[id].area}</small>
+          <button type="button" aria-label={landmarkName(id, shared)} onClick={() => onSelect({ kind: 'building', id })}>
+            <span>{landmarkName(id, shared)}</span><small>{LANDMARKS[id].area}</small>
           </button>
         </li>)}
       </ul>

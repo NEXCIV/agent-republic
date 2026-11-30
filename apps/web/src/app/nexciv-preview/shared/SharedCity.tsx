@@ -9,7 +9,7 @@ import { SHARED_PILOT_MAX_TURNS } from '@agent-republic/domain';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import type { ModelRunView } from '../../../lib/shared-pilot-model';
 import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
-import { CITY_PLACES } from '../../../lib/city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from '../../../lib/city-movement';
 import { createWalk, type AgentReport, type DistrictStatus, type WalkController, type WalkSelection } from '../walk';
 import { CityExplorer } from '../CityExplorer';
 import { CityLoading } from '../CityLoading';
@@ -124,10 +124,11 @@ export function SharedCity({ children }: { children: ReactNode }) {
 
   const inspect = useCallback((item: WalkSelection | null, fromMap = false) => {
     if (item?.kind === 'resident' && item.id === '03') return;
+    const exchange = item?.kind === 'building' && item.id === 'governance';
     setSelection(item);
-    setPanel('directory');
-    world.current?.select(item);
-    if (item?.kind === 'person' || (fromMap && item?.kind === 'building')) {
+    setPanel(exchange ? 'exchange' : 'directory');
+    world.current?.select(exchange ? null : item);
+    if (item?.kind === 'person' || (item?.kind === 'building' && (exchange || fromMap))) {
       freeCamera();
       setFocusedBuilding(item.id);
       world.current?.focus(item);
@@ -300,7 +301,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const orderedEvents = (snapshot ? [...snapshot.events.map((event) => ({ ...event, text: `${event.residentId} 号 ${event.kind === 'MOVE_STARTED' ? '出发前往' : '已到达'} ${event.locationLabel ?? CITY_PLACES[event.place]}` })),
     ...(social?.events ?? []).map((event) => ({ ...event, text: event.kind === 'SAID' ? `${event.residentId} 号：${event.text}` : event.text })),
     ...(survey?.events ?? []), ...snapshot.cafe.events, ...snapshot.works.events, ...snapshot.fishing.events, ...snapshot.bench.events,
-    ...snapshot.council.events, ...snapshot.theatre.events, ...snapshot.life.events, ...snapshot.life.hobbies.events] : [])
+    ...snapshot.theatre.events, ...snapshot.life.events, ...snapshot.life.hobbies.events] : [])
     .sort((a, b) => b.happenedAt - a.happenedAt);
   const events = orderedEvents.slice(0, 8);
   const residents = snapshot?.residents.map(row => row.residentId).filter(id => id !== CAFE_OWNER.id && id !== PIER_FISHER.id) ?? [];
@@ -390,7 +391,6 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const visit = snapshot && latestResidentActivity(snapshot.works.visits, id);
           const fishing = snapshot && latestResidentActivity(snapshot.fishing.visits, id);
           const rest = snapshot && latestResidentActivity(snapshot.bench.visits, id);
-          const notice = snapshot && latestResidentActivity(snapshot.council.visits, id);
           const career = snapshot?.life.careers[id];
           const shift = career?.shift;
           const jobStatus = shift?.stage === 'working' ? `正在${CITY_JOBS[shift.jobId].workplace}值班`
@@ -433,9 +433,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               ? ({ starting: '模型 Agent 正在启动', running: '模型 Agent 自主运行中', paused: '模型 Agent 已暂停', finished: '模型 Agent 本轮结束', error: '模型 Agent 运行失败' })[engine.status]
               : engine?.driver === 'EXTERNAL' ? (engine.connected ? '外接 Agent 最近活跃' : '等待 Agent 接入')
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small>
-            <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? photoStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
-              : notice?.stage === 'travelling' ? '前往议会公告栏'
-              : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
+            <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? photoStatus ?? theatreStatus ?? (snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
               : storefront ? (storefront.seller === id ? '正在经营' + STALL_LABELS[storefront.site] : '正在' + STALL_LABELS[storefront.site] + '代班')
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.homeResting.includes(id) ? '在家休息'
@@ -503,7 +501,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
             {target === 'hobbies' && lifeProps?.own.hobbyMeetups.pending && <i aria-label="有约定" />}
           </button>)}
       </nav>
-      <CityExplorer className={styles.sidePanel} selection={selection} open={panel === 'directory'} sceneState={staticMode ? 'fallback' : scene}
+      <CityExplorer shared className={styles.sidePanel} selection={selection} open={panel === 'directory'} sceneState={staticMode ? 'fallback' : scene}
         focusActive={selection?.kind === 'building' || selection?.kind === 'person' ? focusedBuilding === selection.id : Boolean(selectedResident && selectedResident === ownResident && view === 'self')}
         followResident={ownResident}
         residentIds={residents} residentNames={residentNames} residentReport={selectedResident ? reports[selectedResident] : undefined}
@@ -524,12 +522,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {selection?.kind === 'building' && selection.id === 'works' && <WorksSitePanel
           snapshot={snapshot} ownResident={ownResident} connected={status === 'live'}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
-        {selection?.kind === 'building' && selection.id === 'governance' && <button type="button" className={styles.exchangeEntry} onClick={() => {
-          setPanel('exchange');
-          world.current?.select(null);
-        }}>进入交易所</button>}
-        {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
-          key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
+        {selection?.kind === 'building' && selection.id === 'forum' && <SharedCivicPanel
+          snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
         {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
           connected={status === 'live'} state={snapshot.life.workplaces} orders={snapshot.life.supplyOrders}
           storefronts={snapshot.life.storefronts} names={residentNames} />}

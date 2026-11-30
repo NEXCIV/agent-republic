@@ -1,5 +1,5 @@
 import type { SharedPilotPlaceId, SharedPilotResidentId as Resident } from '@agent-republic/domain';
-import { CITY_PLACES } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
 import { dialogueKey } from './shared-pilot-dialogue';
 import { HOMES, type HomeId } from './shared-pilot-housing';
 

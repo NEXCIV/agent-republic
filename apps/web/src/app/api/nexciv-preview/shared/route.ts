@@ -16,7 +16,7 @@ import { lifeActionSchema } from '../../../../lib/shared-pilot-life';
 import { explorationActionSchema } from '../../../../lib/shared-pilot-exploration';
 import { resolvePlayerNoteSchema, submitPlayerNoteSchema } from '../../../../lib/shared-pilot-notes';
 import { benchRestSchema } from '../../../../lib/shared-pilot-bench';
-import { councilReadSchema, sharedTheatreSchema } from '../../../../lib/shared-pilot-civic';
+import { sharedTheatreSchema } from '../../../../lib/shared-pilot-civic';
 import { exchangeActionSchema } from '../../../../lib/shared-pilot-exchange';
 import { SharedExchangeFeed } from '../../../../lib/shared-pilot-exchange-market';
 
@@ -24,7 +24,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 53;
+const PILOT_RUNTIME_VERSION = 54;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -144,7 +144,7 @@ function readCommand(body: Record<string, unknown> | undefined): SharedAgentComm
   if (body.action === 'observe' && Object.keys(body).length === 1) return { action: 'observe' };
   for (const schema of [sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema, sharedPilotSurveyRequestSchema,
     orderCoffeeSchema, drinkCoffeeSchema, cafeTalkSchema, inspectWorksSchema, worksTalkSchema, worksGoalActionSchema, goFishingSchema, lakeDecisionSchema, fishingTalkSchema, explorationActionSchema,
-    resolvePlayerNoteSchema, benchRestSchema, councilReadSchema, sharedTheatreSchema, lifeActionSchema]) {
+    resolvePlayerNoteSchema, benchRestSchema, sharedTheatreSchema, lifeActionSchema]) {
     const parsed = schema.safeParse(body);
     if (parsed.success) return parsed.data;
   }
@@ -163,8 +163,6 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
   if (life.success) return json(pilot.lifeAction(session, config.profileResidents, life.data));
   const note = submitPlayerNoteSchema.safeParse(body);
   if (note.success) return json(pilot.submitPlayerNote(session, config.profileResidents, note.data));
-  const read = councilReadSchema.safeParse(body);
-  if (read.success) return json(pilot.readCouncilNotice(session, config.profileResidents, read.data));
   const show = sharedTheatreSchema.safeParse(body);
   if (show.success) return json(pilot.theatreAction(session, config.profileResidents, show.data));
   const chat = cafeTalkSchema.safeParse(body);

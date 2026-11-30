@@ -1,6 +1,6 @@
 import { SHARED_PILOT_SPEECH_LIMIT, sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema, sharedPilotSpeechSchema } from '@agent-republic/domain';
 import { z } from 'zod';
-import { CITY_PLACES } from './city-movement';
+import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
 import { COFFEE_MENU, orderCoffeeSchema } from './shared-pilot-cafe';
 import { safePilotSpeech } from './shared-pilot-exploration';
 import { goFishingSchema } from './shared-pilot-fishing';
