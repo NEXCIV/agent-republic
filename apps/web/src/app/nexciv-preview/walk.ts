@@ -26,7 +26,7 @@ import { createDuskReflection, lightOverview, lightStreetSurfaces } from './over
 import { landscapeVisibility, LANDSCAPE_REGION, regionFor, substituteLandscapeRetail } from './city-landscape';
 import { createTraffic, removeParkedVehicles } from './traffic';
 import { createCityCrowd, type PedestrianPath } from './city-crowd';
-import { CITY_NPC } from '../../lib/shared-pilot-city-npc';
+import { CAFE_OWNER, CITY_NPC, PIER_FISHER, cityNpc } from '../../lib/shared-pilot-city-npc';
 import { CAFE_VENDOR, cafePose } from '../../lib/shared-pilot-cafe';
 import { coffeeVendorPose, createCoffeeService } from './coffee-service';
 import { WORKS_MANAGER, WORKS_MANAGER_POSITION } from '../../lib/shared-pilot-works';
@@ -620,6 +620,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   const coffeeService = sharedMode ? createCoffeeService() : undefined;
   if (coffeeService) actorLayer.add(coffeeService.group);
   const vendorPosition = coworker.clone();
+  const vendorSnapshotPosition = new THREE.Vector3();
   const retailPlacements: { mid: THREE.Object3D; bounds: THREE.Sphere; close?: THREE.Object3D }[] = [];
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const tween = !reducedMotion.matches;
@@ -771,8 +772,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   }
 
   function selectableActor(id: ActorId) {
-    if (id === CAFE_VENDOR.id) return cafeVendor;
-    if (id === PIER_ANGLER.id) return sharedMode ? pierRegular : undefined;
+    if (id === CAFE_VENDOR.id) return sharedSnapshot?.cafe.business === undefined ? cafeVendor : sharedActors.get(CAFE_OWNER.id);
+    if (id === PIER_ANGLER.id) return sharedMode ? sharedActors.get(PIER_FISHER.id) ?? pierRegular : undefined;
     if (id === WORKS_MANAGER.id) return cityObservation?.lightingPilot?.worker ? undefined : siteHost;
     if (sharedMode) return id !== '03' ? sharedActors.get(id) : undefined;
     const assignedWorker = cityObservation?.lightingPilot?.worker;
@@ -826,9 +827,17 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
 
   function updateResidentMarkers() {
     const markerScale = 2 * (sharedMode ? 27 : 16) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, host.clientHeight);
+    const vendor = sharedSnapshot?.residents.find(resident => resident.residentId === CAFE_OWNER.id);
+    if (vendor) {
+      vendorSnapshotPosition.set(...vendor.position);
+      if (!sharedRequests.has(CAFE_OWNER.id) && camera.position.distanceToSquared(vendorSnapshotPosition) < 60 ** 2) {
+        void loadSharedActor(CAFE_OWNER.id, CAFE_OWNER.asset, 'low');
+      }
+    }
     for (const [id, marker] of residentMarkers) {
       const root = selectableActor(id)?.patrol.root;
-      const location = id === CAFE_VENDOR.id ? coworker : id === PIER_ANGLER.id ? anglerPosition
+      const location = id === CAFE_VENDOR.id ? (vendor ? root?.position ?? vendorSnapshotPosition : coworker)
+        : id === PIER_ANGLER.id && !sharedActors.has(PIER_FISHER.id) ? anglerPosition
         : sharedMode && id === WORKS_MANAGER.id ? managerPosition : undefined;
       const position = location ?? root?.position;
       marker.visible = Boolean(position && (location || (root && isRendered(root))) && camera.position.distanceTo(position) > (location ? 10 : 62));
@@ -1264,8 +1273,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     poseHobbyGuide(hobbies?.find(activity => activity.npc === 'guide' && activity.npcApproach &&
       activity.endsAt != null && serverTime < activity.endsAt), serverTime, hobbyDt);
     coffeeService?.reset();
-    if (cafeVendor) {
-      const currentOrder = orders?.filter(order => order.counterAt != null && order.counterAt <= serverTime).at(-1);
+    const currentOrder = orders?.filter(order => order.counterAt != null && order.counterAt <= serverTime).at(-1);
+    if (cafeVendor?.patrol.root.visible) {
       const reduced = reducedMotion.matches;
       const walking = coffeeVendorPose(currentOrder, serverTime, vendorPosition, reduced);
       const facing = walking && currentOrder?.readyAt != null && serverTime > currentOrder.readyAt ? coworker : counter;
@@ -1359,6 +1368,13 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         }
         const shift = projection?.life.careers[id]?.shift;
         if (shift && serverTime >= shift.arrivesAt && serverTime < shift.endsAt) {
+          if (id === CAFE_OWNER.id && shift.jobId === 'cafe') {
+            const reduced = reducedMotion.matches;
+            const walking = coffeeVendorPose(currentOrder, serverTime, vendorPosition, reduced);
+            const facing = walking && currentOrder?.readyAt != null && serverTime > currentOrder.readyAt ? coworker : counter;
+            patrol.observe(reduced ? 0 : poseDt, vendorPosition, facing, walking);
+            continue;
+          }
           const face = shift.jobId === 'cafe' ? counter : shift.jobId === 'works' ? observedFacing.set(...WORKS_MANAGER_POSITION)
             : observedFacing.set(x + 2, y, z + 0.7);
           const gesture = ((serverTime - shift.arrivesAt) % 5000) < 2300 ? (shift.jobId === 'cafe' ? 'talk' : 'nod') : undefined;
@@ -1386,7 +1402,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         const order = projection && latestResidentActivity(projection.cafe.orders, id);
         const atCafe = order && cafePose(order, serverTime);
         if (atCafe) {
-          const face = cafeVendor && !atCafe.walking ? vendorPosition : observedFacing.set(...atCafe.facing);
+          const vendor = projection?.cafe.business === 'staffed' || cafeVendor?.patrol.root.visible;
+          const face = vendor && !atCafe.walking ? vendorPosition : observedFacing.set(...atCafe.facing);
           patrol.observe(poseDt, observedPosition.set(...atCafe.point), face, atCafe.walking);
           continue;
         }
@@ -1419,7 +1436,9 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         const order = latestResidentActivity(orders, residentId);
         if (!actor || order?.finishedAt == null ||
           (movement && movement.startedAt >= order.finishedAt && movement.status !== 'walking')) continue;
-        coffeeService.pose(residentId, order, actor, cafeVendor?.patrol.root, serverTime,
+        const barista = projection.cafe.business === 'staffed' ? sharedActors.get(CAFE_OWNER.id)
+          : cafeVendor?.patrol.root.visible ? cafeVendor : undefined;
+        coffeeService.pose(residentId, order, actor, barista?.patrol.root, serverTime,
           poseDt === 0 || reducedMotion.matches);
       }
     }
@@ -1885,7 +1904,8 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         siteHost.patrol.root.visible = nearManager;
         if (nearManager) siteHost.patrol.observe(reducedMotion.matches ? 0 : poseDt, siteHost.position, siteHost.facing);
       }
-      const nearAngler = !wide && Boolean(districts.shore.asset) && camera.position.distanceToSquared(anglerPosition) < 60 ** 2;
+      const hasAngler = sharedSnapshot?.residents.some(resident => resident.residentId === PIER_FISHER.id);
+      const nearAngler = !hasAngler && !wide && Boolean(districts.shore.asset) && camera.position.distanceToSquared(anglerPosition) < 60 ** 2;
       if (nearAngler && !regularRequested) loadSharedAngler();
       if (pierRegular) {
         pierRegular.patrol.root.visible = nearAngler;
@@ -1893,8 +1913,9 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }
     }
     if (closeToCafe && !cafeStreetRequested) loadCafeStreet();
-    if (sharedMode && closeToCafe) loadCafeVendor();
-    if (cafeVendor) cafeVendor.patrol.root.visible = closeToCafe;
+    const useStaticVendor = closeToCafe && sharedSnapshot?.cafe.business === undefined;
+    if (sharedMode && useStaticVendor) loadCafeVendor();
+    if (cafeVendor) cafeVendor.patrol.root.visible = useStaticVendor;
     if (kioskDetail && kioskDetail.visible !== closeToCafe) {
       kioskDetail.visible = closeToCafe;
       if (kioskProxy) kioskProxy.visible = !closeToCafe;
@@ -2191,7 +2212,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   }
 
   function loadCafeVendor() {
-    if (!sharedMode || vendorLoading || ended || contextLost) return;
+    if (!sharedMode || sharedSnapshot?.cafe.business !== undefined || vendorLoading || ended || contextLost) return;
     vendorLoading = true;
     loadCityAgent(SHARED_AVATARS.service.asset, 'low').then(asset => {
         if (ended || contextLost) { disposeModel(asset.scene); return; }
@@ -2517,7 +2538,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     if (!ended && !contextLost) callbacks.agent('01', { status: 'unavailable', progress: 0 });
   }).finally(() => { actorLoading = false; });
 
-  async function loadSharedActor(id: SharedResident, file: string) {
+  async function loadSharedActor(id: SharedResident, file: string, priority: RequestPriority = 'auto') {
     if (sharedRequests.get(id)?.file === file) return;
     const pending = { file };
     sharedRequests.set(id, pending);
@@ -2533,7 +2554,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
     };
     let asset: Awaited<ReturnType<typeof loadCityAgent>> | undefined;
     try {
-      asset = await loadCityAgent(file);
+      asset = await loadCityAgent(file, priority);
       if (!current()) { disposeModel(asset.scene); return; }
       const start: RoutePoint = [...CAFE_COUNTER];
       const facing: RoutePoint = [start[0], start[1], start[2] + 1];
@@ -2624,9 +2645,10 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       }
       if (!sharedMode || !snapshot) return;
       for (const { residentId: id, npc } of snapshot.residents) {
-        addMarker(id);
+        if (id === CAFE_OWNER.id) continue;
+        if (id !== PIER_FISHER.id) addMarker(id);
         const avatar = snapshot.profiles.find((profile) => profile.residentId === id)?.avatar;
-        void loadSharedActor(id, npc ? CITY_NPC.asset : SHARED_AVATARS[avatar ?? (id === '01' ? 'citizen' : 'builder')].asset);
+        void loadSharedActor(id, (npc && cityNpc(id)?.asset) ?? SHARED_AVATARS[avatar ?? (id === '01' ? 'citizen' : 'builder')].asset);
       }
     },
     syncCity(observation) {

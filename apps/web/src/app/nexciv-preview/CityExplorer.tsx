@@ -86,7 +86,7 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
     <h2 ref={heading} id="city-explorer-title" tabIndex={-1} className={styles.explorerTitle}>{name}</h2>
     {selection ? <div className={styles.explorerDetail}>
       <p className={styles.explorerMeta}>{landmark ? landmark.area : selection.kind === 'resident' ? (selection.id === CITY_NPC.id ? '常驻居民 · NPC' : `${selection.id} 号居民 · 模拟行为`) : `${person?.place} · 模拟居民`}</p>
-      {landmark ? <p className={styles.explorerDescription}>{landmark.description}</p> : !person && <p className={styles.explorerDescription} aria-live="polite">
+      {landmark ? <p className={styles.explorerDescription}>{landmark.description}</p> : (!person || residentActivityLabel) && <p className={styles.explorerDescription} aria-live="polite">
         {residentStatus}
       </p>}
       {showFocus && <div className={styles.explorerActions}>

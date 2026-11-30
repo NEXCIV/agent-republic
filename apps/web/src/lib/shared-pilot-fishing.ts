@@ -13,7 +13,7 @@ export const FISHING_WAIT: Record<Resident, CityPoint> = { '01': [71, 0.09, -188
 export function fishingWaitPoint(id: Resident): CityPoint {
   const fixed = FISHING_WAIT[id];
   if (fixed) return fixed;
-  return [71.85, .09, -188 - 2 * (Number(id.slice(1)) - 2) / 29];
+  return [71.85, .09, -188 - 2 * Math.min(29, Number(id.slice(1)) - 2) / 29];
 }
 
 const approach = 3100;

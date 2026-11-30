@@ -6,7 +6,7 @@ import west from '../../public/nexciv-walk/west-route.json';
 import shore from '../../public/nexciv-walk/lakeshore-route.json';
 import research from '../../public/nexciv-walk/research-route.json';
 import residential from '../../public/nexciv-walk/residential-route.json';
-import { cafeApproach, CAFE_COUNTER, CAFE_BENCH_FRONT, FISHING_SPOT, type CityPoint } from './cafe-geometry';
+import { cafeApproach, CAFE_COUNTER, CAFE_BENCH_FRONT, CAFE_HOST, FISHING_SPOT, type CityPoint } from './cafe-geometry';
 import { COUNCIL_NOTICE_APPROACH } from './council-notice';
 import { CITY_PLACES, pointAlongPath, routeDistance, type CityDestination, type CityRegion, type CityRoute } from './city-movement';
 
@@ -36,6 +36,7 @@ function add(points: CityPoint[], region?: CityRegion) {
 add(marketPoints);
 add(cafeApproach(marketPoints));
 add([CAFE_BENCH_FRONT, CAFE_COUNTER]);
+add([CAFE_HOST, CAFE_COUNTER]);
 add(surveyed(north.points), 'north');
 add(surveyed(governance.points), 'north');
 add(COUNCIL_NOTICE_APPROACH, 'north');

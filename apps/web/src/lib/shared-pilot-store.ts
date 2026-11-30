@@ -6,18 +6,18 @@ import {
   SHARED_CITY_RESIDENT_IDS, isLegacyResident, SHARED_PILOT_PLACE_IDS, SHARED_PILOT_PROVENANCE, SHARED_PILOT_RESIDENT_IDS, sharedPilotMoveRequestSchema, sharedPilotSocialRequestSchema, sharedPilotSurveyRequestSchema,
   type SharedPilotPlaceId, type SharedPilotResidentId,
 } from '@agent-republic/domain';
-import { CAFE_BENCH_FRONT, type CityPoint } from './cafe-geometry';
+import { CAFE_BENCH_FRONT, CAFE_HOST, type CityPoint } from './cafe-geometry';
 import { CITY_PLACES, positionOnWalk, type CityDestination, type CityWalk } from './city-movement';
 import { CITY_MAP, dockArrivalPoint, planCityWalk, residentialArrivalPoint, sharedArrivalPoint } from './city-navigation';
 import { advanceSocial, emptySocialState, CAFE_MEETING_GROUPS, meetingActive, meetingPoint, performSocial, publicSocial, SocialActionError, type SocialState, type SocialResident, type SocialReceipt } from './shared-pilot-social';
 import { advanceSurvey, emptySurveyState, performSurvey, publicSurvey, SURVEY_CHECKPOINTS, surveyActive, SurveyActionError, type SurveyState, type SurveyReceipt } from './shared-pilot-survey';
 import { SHARED_AVATARS, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
   latestResidentActivity, type SharedPilotProfile, type SharedPilotProfileDraft, type SharedPilotProfileView } from './shared-pilot-profiles';
-import { CAFE_ORDERS_TABLE, coffeeQueuePoint, cafePose, coffeeCanSip, coffeeTaskAvailable, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
+import { CAFE_ORDERS_TABLE, CAFE_VENDOR, CAFE_VENDOR_NAME, coffeeQueuePoint, cafePose, coffeeCanSip, coffeeTaskAvailable, CafeOrders, drinkCoffeeSchema, orderCoffeeSchema } from './shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, SURVEY_OBSERVATION_MS, WORKS_CHECKS, WORKS_GOALS_TABLE,
   worksBriefView, worksGoalActionSchema, worksGoalEvents, worksGoalView, worksReply, worksView,
   type InspectionRoute, type WorksBrief, type WorksCheck, type WorksGoalRow } from './shared-pilot-works';
-import { FISHING_STATUS, FISHING_TABLE, fishingWaitPoint, FishingVisits, fishingOutcome, fishingPose, goFishingSchema } from './shared-pilot-fishing';
+import { FISHING_STATUS, FISHING_TABLE, PIER_ANGLER, PIER_ANGLER_NAME, fishingWaitPoint, FishingVisits, fishingOutcome, fishingPose, goFishingSchema } from './shared-pilot-fishing';
 import { lakeDecisionSchema } from './north-lake-trip';
 import { explorationActionSchema, explorationScenes, explorationView, type FirstExplorationObservation } from './shared-pilot-exploration';
 import { noteActivityLabel, playerNoteView, resolvePlayerNoteSchema, submitPlayerNoteSchema } from './shared-pilot-notes';
@@ -40,12 +40,12 @@ import { settleWelcome, wantsCompany, wishInterest } from './shared-pilot-welcom
 import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
-import { CITY_NPC, SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
+import { CAFE_OWNER, CITY_NPCS, PIER_FISHER, SHARED_SIMULATION_RESIDENT_IDS, cityNpc } from './shared-pilot-city-npc';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 16;
-type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
+const SCHEMA_VERSION = 17;
+type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -216,6 +216,7 @@ function point(place: SharedPilotPlaceId): CityPoint {
 function workDestination(job: JobId, actor: SharedPilotResidentId) {
   const offset = actor === '02' ? .85 : 0;
   if (job === 'cafe') {
+    if (actor === CAFE_OWNER.id) return { x: CAFE_HOST[0], z: CAFE_HOST[2] };
     const [x, , z] = meetingPoint(actor === '01' ? '01' : '02', 0);
     return { x, z };
   }
@@ -240,7 +241,15 @@ function homeCommute(home: HomeId, job: JobId, actor: SharedPilotResidentId) {
 }
 
 function initialPosition(id: SharedPilotResidentId, place: SharedPilotPlaceId) {
+  if (id === CAFE_OWNER.id || id === PIER_FISHER.id) return point(place);
   return isLegacyResident(id) ? point(place) : sharedArrivalPoint(Number(id.slice(1)));
+}
+
+function coffeeBusiness(life: LifeState | undefined, at: number) {
+  const owner = life?.careers[CAFE_OWNER.id];
+  if (!owner) return undefined;
+  const shift = owner.shift;
+  return shift?.jobId === 'cafe' && at >= shift.arrivesAt && at < shift.endsAt ? 'staffed' as const : 'self-service' as const;
 }
 
 function toWalk(row: MovementRow, route: ActivityRoute = JSON.parse(row.route_json)): CityWalk {
@@ -302,7 +311,7 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15) &&
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15 || version === 16) &&
           JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
@@ -395,7 +404,7 @@ export class SharedPilotStore {
         this.db.exec(`ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_at INTEGER;
           ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_by TEXT REFERENCES shared_pilot_residents(id);`);
       }
-      if (version < 16) this.db.exec(`
+      if (version < 17) this.db.exec(`
         ${createResidentsTable('shared_pilot_residents_next')}
         ${createMovesTable('shared_pilot_moves_next', 'shared_pilot_residents_next')}
         INSERT INTO shared_pilot_residents_next SELECT * FROM shared_pilot_residents;
@@ -445,21 +454,24 @@ export class SharedPilotStore {
     return movement ? positionOnWalk(toWalk(movement), at) : initialPosition(id, place);
   }
 
-  seedCityNpc() {
+  seedCityNpcs() {
     this.transaction(at => {
-      const { changes } = this.db.prepare('INSERT OR IGNORE INTO shared_pilot_residents (id,place) VALUES (?,?)').run(CITY_NPC.id, 'plaza');
-      if (!changes) return;
+      const insert = this.db.prepare('INSERT OR IGNORE INTO shared_pilot_residents (id,place) VALUES (?,?)');
+      const added = CITY_NPCS.filter(npc => Number(insert.run(npc.id, npc.start).changes) > 0);
+      if (!added.length) return;
       const social = this.readSocial();
       const life = social.life ??= emptyLife();
-      registerLifeResident(life, CITY_NPC.id, at);
-      life.careers[CITY_NPC.id]!.jobId = 'market';
-      const routine = life.routines![CITY_NPC.id]!;
-      routine.enabled = true;
-      routine.enabledAt = at;
-      routine.nextWorkAt = at;
       const hobbies = life.hobbies ??= emptyHobbies();
-      selectInterest(hobbies, CITY_NPC.id, 'photo', true);
-      selectSocialStyle(hobbies, CITY_NPC.id, 'social');
+      for (const npc of added) {
+        registerLifeResident(life, npc.id, at);
+        life.careers[npc.id]!.jobId = npc.job;
+        const routine = residentRoutine(life, npc.id);
+        routine.enabled = true;
+        routine.enabledAt = at;
+        routine.nextWorkAt = at + npc.firstShiftDelay;
+        if (npc.hobby) selectInterest(hobbies, npc.id, npc.hobby, true);
+        selectSocialStyle(hobbies, npc.id, npc.style);
+      }
       this.saveSocial(social);
     });
   }
@@ -1467,14 +1479,17 @@ export class SharedPilotStore {
           throw new SharedPilotError('UNREACHABLE', '先到北岸码头，再问钓客。');
         }
       }
-      return this.fishing.talk(question, at);
+      const reply = this.fishing.talk(question, at);
+      const angler = this.db.prepare('SELECT place FROM shared_pilot_residents WHERE id=?').get(PIER_FISHER.id);
+      if (!angler || (angler.place === 'pier' && this.lastMove(PIER_FISHER.id)?.completed_at !== null)) return reply;
+      return { ...reply, speaker: '码头告示', text: '阿澄暂时离开了码头。' + reply.text };
     });
   }
 
   private lifeContext(at: number, social: SocialState, survey: SurveyState) {
     const residents = this.socialResidents(at, social.life?.hobbies);
     const profiles = new Set(this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all().map(row => row.resident_id));
-    if (residents.some(({ residentId }) => residentId === CITY_NPC.id)) profiles.add(CITY_NPC.id);
+    for (const { residentId } of residents) if (cityNpc(residentId)) profiles.add(residentId);
     const booked = meetingActive(social.meeting) || surveyActive(survey.task);
     const inspections = this.activeInspections(at);
     const free = (actor: SharedPilotResidentId) => {
@@ -1647,7 +1662,7 @@ export class SharedPilotStore {
             return this.lastMove(actor)!.request_id;
           },
           hobby: action => {
-            if (actor !== CITY_NPC.id && !this.db.prepare('SELECT 1 FROM shared_pilot_profiles WHERE resident_id=?').get(actor)) {
+            if (!cityNpc(actor) && !this.db.prepare('SELECT 1 FROM shared_pilot_profiles WHERE resident_id=?').get(actor)) {
               throw new SharedPilotError('AUTH_REQUIRED', '请先创建自己的居民。');
             }
             const hobbies = life.hobbies ??= emptyHobbies();
@@ -1712,7 +1727,10 @@ export class SharedPilotStore {
           throw new SharedPilotError('UNREACHABLE', '先到咖啡摊，再和阿棠说话。');
         }
       }
-      return this.coffee.talk(question, at);
+      const reply = this.coffee.talk(question, at);
+      return coffeeBusiness(this.readSocial().life, at) === 'self-service'
+        ? { ...reply, speaker: '咖啡摊告示', text: '阿棠现在不在柜台，可以自助点单。' + reply.text }
+        : reply;
     });
   }
 
@@ -1804,11 +1822,11 @@ export class SharedPilotStore {
       this.settle(at);
       const rows = this.db.prepare('SELECT id,place FROM shared_pilot_residents ORDER BY id').all() as unknown as ResidentRow[];
       const latest = this.db.prepare('SELECT * FROM shared_pilot_moves WHERE resident_id=? ORDER BY seq DESC LIMIT 1');
-      const cafe = this.coffee.view(at);
       const fishing = this.fishing.view(at);
       const bench = benchProjection(this.benchRows().reverse(), at);
       const council = councilProjection(this.councilRows().reverse(), at);
       const social = this.readSocial();
+      const cafe = { ...this.coffee.view(at), business: coffeeBusiness(social.life, at) };
       const survey = this.readSurvey();
       const theatre = sharedTheatreView(observeTheatre(social.theatre, this.theatreContext(at, social, survey), at, SHARED_THEATRE_RULES));
       const inspections = this.db.prepare(`SELECT * FROM shared_pilot_moves
@@ -1835,13 +1853,14 @@ export class SharedPilotStore {
         const atCounter = order && cafePose(order, at);
         const visit = latestResidentActivity(fishing.visits, id);
         const atDock = visit && fishingPose(visit, at);
+        const npc = cityNpc(id);
         return {
           residentId: id, place, position: isLegacyResident(id) && theatre.residents[id].status === 'seated' && theatre.residents[id].position ? theatre.residents[id].position
             : bench.visits.some(visit => visit.residentId === id && visit.stage === 'resting') ? BENCH_SEAT
             : atDock?.point ?? atCounter?.point ?? hobbyRunPosition(social.life?.hobbies, id, at)
               ?? (movement ? positionOnWalk(toWalk(movement), at) : initialPosition(id, place)),
           movement: movement ? publicMovement(movement) : null,
-          ...(id === CITY_NPC.id && { npc: { name: CITY_NPC.name, avatar: CITY_NPC.avatar } }),
+          ...(npc && { npc: { name: npc.name, avatar: npc.avatar } }),
         };
       });
       const events = (this.db.prepare(`SELECT e.seq, m.resident_id, m.destination, e.kind, e.happened_at,
@@ -1878,12 +1897,21 @@ export class SharedPilotStore {
       const busy = self.movement?.status === 'walking' || engaged || waitingForSiteBrief;
       const local = nearbyAt(self.position, !busy && !bench.occupied && !restedRecently,
         bench.occupied ? '已有居民在使用' : restedRecently ? '刚在这里休息过' : busy ? '先完成当前活动' : undefined);
-      const nearby = [...local, ...residents.flatMap(peer => {
+      const nearby = [...local.filter(contact => (contact.id !== CAFE_VENDOR.id || cafe.business === undefined)
+        && (contact.id !== PIER_ANGLER.id || !social.life?.careers[PIER_FISHER.id])), ...residents.flatMap<{
+          id: string; kind: 'person' | 'resident'; metres: number; name: string; activity: string;
+        }>(peer => {
         const distance = localDistance(self.position, peer.position);
         if (peer.residentId === viewerResidentId || distance > 22) return [];
         const shift = social.life?.careers[peer.residentId]?.shift;
         const working = shift && at >= shift.arrivesAt && at < shift.endsAt;
         const fishingVisit = fishing.visits.find(visit => visit.residentId === peer.residentId && visit.stage !== 'completed');
+        const contact = peer.residentId === CAFE_OWNER.id && cafe.business === 'staffed' ? CAFE_VENDOR
+          : peer.residentId === PIER_FISHER.id && peer.place === 'pier' && peer.movement?.status !== 'walking' ? PIER_ANGLER : undefined;
+        if (contact) return [{ ...contact, metres: Math.round(distance),
+          name: contact.id === CAFE_VENDOR.id ? CAFE_VENDOR_NAME : PIER_ANGLER_NAME,
+          activity: fishingVisit ? FISHING_STATUS[fishingVisit.stage]
+            : contact.id === CAFE_VENDOR.id ? '正在营业，可询问菜单或队伍' : '可询问水情和钓位' }];
         return [{ id: `resident.${peer.residentId}`, kind: 'resident' as const, metres: Math.round(distance),
           name: peer.npc?.name ?? profiles.find(profile => profile.residentId === peer.residentId)?.name ?? `${peer.residentId} 号居民`,
           activity: peer.movement?.status === 'walking' ? '正在路上' : working ? `正在${CITY_JOBS[shift.jobId].workplace}当班`

@@ -107,6 +107,81 @@ sqliteTest('gives a permanent market NPC an independent life without taking a pl
   } finally { t.close(); }
 });
 
+sqliteTest('runs the coffee owner and angler independently of player sessions', async () => {
+  const t = city();
+  try {
+    vi.stubEnv('NODE_ENV', 'development');
+    const start = (await t.get()).serverTime;
+    const guest = await t.claim('来客', 'citizen');
+    expect(guest.profile.residentId).toBe('01');
+    const playerKey = (await (await t.change({ action: 'issue' }, guest.cookie)).json()).key;
+    const order = await t.agent(playerKey, { action: 'orderCoffee', requestId: randomUUID(), drink: 'americano' });
+    expect(order.status).toBe(200);
+    const { arrivesAt } = await order.json();
+    const early = await t.get();
+    expect(early.residents.filter(row => ['P32', 'P33'].includes(row.residentId)).map(row => row.npc?.name))
+      .toEqual(['阿棠', '阿澄']);
+    expect(early.cafe.business).toBe('self-service');
+
+    let opened = false;
+    let served = false;
+    let closed = false;
+    let cast = false;
+    let fished = false;
+    for (let at = start + 1000; at <= Math.max(arrivesAt, start) + 180_000; at += 1000) {
+      t.advanceTo(at);
+      t.tick();
+      const view = await t.get();
+      opened ||= view.cafe.business === 'staffed';
+      closed ||= opened && view.cafe.business === 'self-service';
+      served ||= view.cafe.orders.some(row => row.residentId === '01' && row.preparedBy === 'P32');
+      cast ||= view.fishing.events.some(event => event.residentId === 'P33' && event.kind === 'FISH_CAST');
+      fished ||= view.fishing.visits.some(visit => visit.residentId === 'P33' && visit.result);
+      if (opened && served && closed && cast && fished) break;
+    }
+    expect({ opened, served, closed, cast, fished }).toEqual({ opened: true, served: true, closed: true, cast: true, fished: true });
+    const before = await t.get();
+    t.restart();
+    const reopened = await t.get();
+    expect(reopened.profiles).toHaveLength(1);
+    expect(reopened.fishing.visits.filter(visit => visit.residentId === 'P33')).toEqual(before.fishing.visits.filter(visit => visit.residentId === 'P33'));
+    expect(reopened.life.careers.P32).toEqual(before.life.careers.P32);
+  } finally { t.close(); }
+});
+
+sqliteTest('lets a waiting player use the dock before the NPC starts another cast', async () => {
+  const t = city();
+  try {
+    const player = await t.claim('来码头散步的人', 'citizen');
+    const { key } = await (await t.change({ action: 'issue' }, player.cookie)).json();
+    const walk = await t.agent(key, { action: 'moveTo', requestId: randomUUID(), destination: { place: 'pier' } });
+    expect(walk.status).toBe(200);
+    const { arrivesAt } = await walk.json();
+    t.advanceTo(arrivesAt + 1);
+    t.restart();
+    vi.stubEnv('NODE_ENV', 'development');
+    const start = (await t.get()).serverTime;
+    t.tick();
+    expect((await t.get()).fishing.visits.some(visit => visit.residentId === 'P33')).toBe(true);
+    const trip = await t.agent(key, { action: 'goFishing', requestId: randomUUID(), zoneId: 'dock' });
+    expect(trip.status).toBe(200);
+    let beforeAnotherCast = false;
+    for (let at = start + 500; at <= start + 25_000; at += 500) {
+      t.advanceTo(at);
+      t.tick();
+      const view = await t.get();
+      const personal = view.fishing.visits.find(visit => visit.residentId === player.profile.residentId);
+      if (personal?.startsAt != null && personal.startsAt <= at) {
+        expect(view.fishing.visits.filter(visit => visit.residentId === 'P33')).toHaveLength(1);
+        expect(view.fishing.visits.find(visit => visit.residentId === 'P33').result).toBeTruthy();
+        beforeAnotherCast = true;
+        break;
+      }
+    }
+    expect(beforeAnotherCast).toBe(true);
+  } finally { t.close(); }
+});
+
 sqliteTest('registers optional interests, requires an actual nearby player and rejects self-authored acceptances', async () => {
   const t = city();
   try {

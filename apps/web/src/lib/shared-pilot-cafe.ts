@@ -42,7 +42,7 @@ export function coffeeQueuePoint(id: Resident): CityPoint {
   const fixed = CAFE_QUEUE[id];
   if (fixed) return fixed;
   // The counter and the bench share a measured level sidewalk.
-  const ratio = (Number(id.slice(1)) - 2) / 29;
+  const ratio = Math.min(29, Number(id.slice(1)) - 2) / 29;
   return [CAFE_COUNTER[0] + (CAFE_BENCH_FRONT[0] - CAFE_COUNTER[0]) * ratio, CAFE_COUNTER[1],
     CAFE_COUNTER[2] + (CAFE_BENCH_FRONT[2] - CAFE_COUNTER[2]) * ratio];
 }

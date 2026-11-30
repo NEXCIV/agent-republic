@@ -16,7 +16,8 @@ import { ruleNoteReply } from './shared-pilot-rule-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
-import { CITY_NPC } from './shared-pilot-city-npc';
+import { PIER_FISHER, cityNpc } from './shared-pilot-city-npc';
+import { HUNGER_THRESHOLD, REST_THRESHOLD } from './shared-pilot-routine';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -64,10 +65,10 @@ export class SharedPilotRuntime {
   private readonly modelRuns = new Map<SharedPilotResidentId, SharedPilotModelRun>();
 
   constructor(file: string, private readonly clock: () => number = Date.now, private readonly socialEnabled = true,
-    private readonly externalResidents: readonly SharedPilotResidentId[] = [], seedCityNpc = false) {
+    private readonly externalResidents: readonly SharedPilotResidentId[] = [], seedCityNpcs = false) {
     this.store = new SharedPilotStore(file, clock);
     try {
-      if (seedCityNpc) this.store.seedCityNpc();
+      if (seedCityNpcs) this.store.seedCityNpcs();
       this.connections = this.store.residentIds().map((residentId) => ({
         residentId, token: this.store.issueCredential(residentId, 3600000).token, decisions: 0,
       }));
@@ -417,7 +418,10 @@ export class SharedPilotRuntime {
     const best = [...fishing.water.spots].sort((a, b) => score(b) - score(a))[0]!;
     const current = fishing.water.spots.find(spot => spot.id === lake.spotId);
     const ticket = { requestId: randomUUID(), visitId: visit.id, revision: lake.revision, observedAt: serverTime };
-    const choice: LakeDecision = visit.stage === 'selecting' ? { ...ticket, action: 'lakeCast', spotId: best.id }
+    const letPlayerFish = connection.residentId === PIER_FISHER.id &&
+      fishing.visits.some(peer => peer.residentId !== PIER_FISHER.id && peer.stage === 'queued');
+    const choice: LakeDecision = letPlayerFish ? { ...ticket, action: 'lakeStop' }
+      : visit.stage === 'selecting' ? { ...ticket, action: 'lakeCast', spotId: best.id }
       : current && lake.bite === 'quiet' && best.id !== current.id && score(best) > score(current) + 5
         ? { ...ticket, action: 'lakeRecast', spotId: best.id } : { ...ticket, action: 'lakeWait' };
     this.store.decideFishing(connection.token, choice);
@@ -465,7 +469,16 @@ export class SharedPilotRuntime {
             this.store.resolvePlayerNote(token, reply);
           }
         }
-        if (!autonomous.has(residentId) || !command) continue;
+        if (!autonomous.has(residentId)) continue;
+        if (residentId === PIER_FISHER.id && observation.lifeSelf.freeToTravel && routine.nextWorkAt - observation.serverTime >= 75_000
+          && routine.energy > REST_THRESHOLD && routine.hunger < HUNGER_THRESHOLD
+          && (!command || command.action === 'moveTo' || command.action === 'startHobby')
+          && observation.fishing.visits.every(visit => visit.stage === 'completed'
+            && (visit.residentId !== residentId || observation.serverTime >= (visit.endsAt ?? 0) + 100_000))) {
+          this.store.goFishing(token, { action: 'goFishing', requestId: randomUUID(), zoneId: 'dock' }, undefined, 'rules');
+          continue;
+        }
+        if (!command) continue;
         if (command.action === 'moveTo') this.store.moveTo(token, { ...command, requestId: randomUUID() }, agenda?.reason);
         else this.store.lifeAction(token, { ...command, requestId: randomUUID() }, undefined, agenda?.reason);
         hobbyStarted = true;
@@ -492,7 +505,7 @@ export class SharedPilotRuntime {
         }
         continue;
       }
-      if (connection.residentId === CITY_NPC.id) continue;
+      if (cityNpc(connection.residentId)) continue;
       if (observation.life.outing || Object.values(observation.life.careers).some(career => career.shift && career.shift.stage !== 'completed')) continue;
       if (observation.cafe.orders.some(order => order.stage !== 'completed')) continue;
       if (observation.works.visits.some(visit => visit.stage !== 'completed')) continue;

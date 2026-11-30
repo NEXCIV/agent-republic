@@ -10,6 +10,7 @@ import { LAKE_FISH, LAKE_FISH_IDS, LAKE_SPOTS, lakeClockLabel } from '../../../l
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/shared-pilot-profiles';
+import { CAFE_OWNER, cityNpc } from '../../../lib/shared-pilot-city-npc';
 import styles from './shared.module.css';
 
 const path = '/api/nexciv-preview/shared?profile=1';
@@ -42,7 +43,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }:
   const atPier = kind === 'fishing';
   const [profile, setProfile] = useState<SharedPilotProfile | null>();
   const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState<{ question: string; text: string }>();
+  const [answer, setAnswer] = useState<{ question: string; text: string; speaker: string }>();
   const [choice, setChoice] = useState(atCafe ? 'flat-white' : 'entrance-path');
   const [pending, setPending] = useState<'chat' | 'order'>();
   const [error, setError] = useState('');
@@ -74,10 +75,13 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }:
   const busy = Boolean([latestCoffee, latestInspection, latestFishing].some(visit => visit && visit.stage !== 'completed'))
     || held || (kind === 'works' && (teamBusy || blockedChecks.has(choice as WorksCheck)))
     || own?.movement?.status === 'walking';
-  const orderStatus = held ? config.awaiting : atCafe && latestCoffee ? `${COFFEE_MENU[latestCoffee.drink]} · ${COFFEE_STATUS[latestCoffee.stage]}${latestCoffee.preparedBy ? ` · ${latestCoffee.preparedBy} 号协助出杯` : ''}`
+  const preparedBy = latestCoffee?.preparedBy;
+  const prepLabel = preparedBy === CAFE_OWNER.id ? '阿棠制作' : preparedBy ? (cityNpc(preparedBy)?.name ?? preparedBy + ' 号') + '协助出杯' : undefined;
+  const orderStatus = held ? config.awaiting : atCafe && latestCoffee ? `${COFFEE_MENU[latestCoffee.drink]} · ${COFFEE_STATUS[latestCoffee.stage]}${prepLabel ? ' · ' + prepLabel : ''}`
     : atPier && latestFishing ? FISHING_STATUS[latestFishing.stage]
       : kind === 'works' && latestInspection ? `${latestInspection.label} · ${WORKS_STATUS[latestInspection.stage]}` : undefined;
-  const siteStatus = atCafe ? (cafe?.serving ? `正在接单 · ${cafe.queued} 位等候` : '柜台空闲')
+  const siteStatus = atCafe ? (cafe?.business === 'self-service' ? '阿棠已离柜 · 可自助点单'
+    : cafe?.serving ? `正在接单 · ${cafe.queued} 位等候` : cafe?.business === 'staffed' ? '阿棠在柜台 · 正在营业' : '柜台空闲')
     : atPier ? fishing?.occupied ? `钓位有人 · ${fishing.queued} 位等候` : '钓位空闲'
       : teamBusy ? '共同调研进行中' : `可领巡查点 ${2 - blockedChecks.size} / 2`;
 
@@ -107,7 +111,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }:
         throw new Error(result.error ?? '暂时无法回应，请稍后再试。');
       }
       if (kind === 'chat') {
-        setAnswer({ question: text, text: result.text });
+        setAnswer({ question: text, text: result.text, speaker: result.speaker ?? config.speaker });
         setQuestion('');
       } else {
         retry.current = null;
@@ -131,7 +135,7 @@ export function SharedNpcPanel({ kind, snapshot, connected, onFollow, onCatch }:
         placeholder={config.placeholder} />
       <button type="submit" disabled={!connected || !!pending || !question.trim()}>{pending === 'chat' ? '等待回应' : '发送'}</button></div>
     </form>
-    {answer && <div className={styles.cafeReply} aria-live="polite"><span>你 · {answer.question}</span><p>{answer.text}</p><small>{config.speaker} · 模拟回应</small></div>}
+    {answer && <div className={styles.cafeReply} aria-live="polite"><span>你 · {answer.question}</span><p>{answer.text}</p><small>{answer.speaker} · 模拟回应</small></div>}
     {profile ? <form className={styles.cafeOrder} onSubmit={event => void send(event, 'order')}>
       {atPier ? <p>{profile.name} 到码头后会看水选点，自行决定等待、换点或收竿。</p> : <>
       <label htmlFor="npc-choice">给 {profile.name} {config.task}</label>
