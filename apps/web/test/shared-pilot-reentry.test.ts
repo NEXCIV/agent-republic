@@ -67,6 +67,46 @@ function cookieFrom(response: Response) {
   return header!.split(';')[0]!;
 }
 
+sqliteTest('gives a permanent market NPC an independent life without taking a player slot', async () => {
+  const t = city();
+  try {
+    vi.stubEnv('NODE_ENV', 'development');
+    const start = (await t.get()).serverTime;
+    const resident = (await t.get()).residents.find(({ residentId }) => residentId === 'P31');
+    expect(resident).toMatchObject({ npc: { name: '林遥', avatar: 'creator-female' } });
+    const forged = await t.change({ action: 'claim', name: '林遥', avatar: 'citizen', residentId: 'P31' });
+    expect(forged.status).toBe(400);
+    const player = await t.claim('访客甲', 'citizen');
+    expect(player.profile.residentId).toBe('01');
+    const other = await t.claim('访客乙', 'builder');
+    expect(other.profile.residentId).toBe('02');
+    expect((await t.get()).profiles).toHaveLength(2);
+    expect((await t.get(player.cookie)).ownResidentId).toBe('01');
+
+    let worked = false;
+    let restocked = false;
+    let tookPhotos = false;
+    for (let step = 1; step <= 100 && !(worked && restocked && tookPhotos); step++) {
+      t.advanceTo(start + step * 5000);
+      t.tick();
+      const view = await t.get();
+      worked ||= view.life.events.some(event => event.residentId === 'P31' && event.kind === 'SHIFT_FINISHED');
+      restocked ||= view.life.events.some(event => event.residentId === 'P31' && event.kind === 'WORK_CHECKED' && event.text.includes('补满了市集'));
+      tookPhotos ||= view.life.hobbies.events.some(event => event.residentId === 'P31' && event.text.includes('留下取景纪念卡'));
+    }
+    expect(worked).toBe(true);
+    expect(restocked).toBe(true);
+    expect(tookPhotos).toBe(true);
+    const before = await t.get();
+    t.restart();
+    const after = await t.get();
+    expect(after.residents.filter(({ residentId }) => residentId === 'P31')).toHaveLength(1);
+    expect(after.life.careers.P31).toEqual(before.life.careers.P31);
+    expect(after.life.hobbies.events.filter(({ residentId }) => residentId === 'P31'))
+      .toEqual(before.life.hobbies.events.filter(({ residentId }) => residentId === 'P31'));
+  } finally { t.close(); }
+});
+
 sqliteTest('registers optional interests, requires an actual nearby player and rejects self-authored acceptances', async () => {
   const t = city();
   try {

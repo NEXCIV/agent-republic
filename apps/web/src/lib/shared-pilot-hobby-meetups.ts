@@ -1,5 +1,6 @@
-import { SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
+import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
+import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { beginTogether, makeHobbyActivity, placeOf, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { REST_MS } from './shared-pilot-routine';
 import type { CityPoint } from './cafe-geometry';
@@ -10,7 +11,7 @@ const outings = Object.keys(OUTINGS) as [Outing, ...Outing[]];
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 const reply = { offerId: z.string().uuid(), revision: z.number().int().positive(), requestId };
 export const hobbyMeetupActions = [
-  z.object({ action: z.literal('inviteHobby'), requestId, target: z.custom<Resident>(v => SHARED_CITY_RESIDENT_IDS.some(id => id === v)), outing: z.enum(outings) }).strict(),
+  z.object({ action: z.literal('inviteHobby'), requestId, target: z.custom<Resident>(v => SHARED_SIMULATION_RESIDENT_IDS.some(id => id === v)), outing: z.enum(outings) }).strict(),
   z.object({ action: z.literal('replyHobby'), ...reply, decision: z.enum(['accept','later','decline']) }).strict(),
   z.object({ action: z.literal('attendHobby'), ...reply }).strict(),
 ] as const;
@@ -122,7 +123,7 @@ export function applyMeetup(state: MeetupState, actor: Resident, command: Comman
       createdAt: now, scheduledAt: now, deadline: now + WINDOW, status: 'invited', trips: {}, attended: {}, invitationReason: option.reason });
     // Retain each participant's latest decisions even when the rest of the city is active.
     const keep = new Set(state.plans.filter(open));
-    for (const who of SHARED_CITY_RESIDENT_IDS) {
+    for (const who of SHARED_SIMULATION_RESIDENT_IDS) {
       for (const p of state.plans.filter(p => participants(p).includes(who)).slice(-10)) keep.add(p);
     }
     state.plans = state.plans.filter(p => keep.has(p));

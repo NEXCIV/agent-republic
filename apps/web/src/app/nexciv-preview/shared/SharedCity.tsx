@@ -27,6 +27,7 @@ import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
 import { CareerPanel, HousingPanel, MarketPanel, ResidentActions, ResidentSocialPanel, ResidentVitals, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
+import { CITY_NPC } from '../../../lib/shared-pilot-city-npc';
 import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
@@ -276,14 +277,18 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const lastLine = meeting?.lines.at(-1);
   const exploration = snapshot?.exploration?.events ?? [];
   const meetingTitle = meeting ? ({ invited: '等待回应', accepted: '双方赴约中', talking: '正在交流', completed: '会面已结束', declined: '邀请被婉拒', expired: '会面超时' })[meeting.status] : '暂未发起会面';
-  const events = (snapshot ? [...snapshot.events.map((event) => ({ ...event, text: `${event.residentId} 号 ${event.kind === 'MOVE_STARTED' ? '出发前往' : '已到达'} ${event.locationLabel ?? CITY_PLACES[event.place]}` })),
+  const orderedEvents = (snapshot ? [...snapshot.events.map((event) => ({ ...event, text: `${event.residentId} 号 ${event.kind === 'MOVE_STARTED' ? '出发前往' : '已到达'} ${event.locationLabel ?? CITY_PLACES[event.place]}` })),
     ...(social?.events ?? []).map((event) => ({ ...event, text: event.kind === 'SAID' ? `${event.residentId} 号：${event.text}` : event.text })),
     ...(survey?.events ?? []), ...snapshot.cafe.events, ...snapshot.works.events, ...snapshot.fishing.events, ...snapshot.bench.events,
     ...snapshot.council.events, ...snapshot.theatre.events, ...snapshot.life.events, ...snapshot.life.hobbies.events] : [])
-    .sort((a, b) => b.happenedAt - a.happenedAt).slice(0, 8);
+    .sort((a, b) => b.happenedAt - a.happenedAt);
+  const events = orderedEvents.slice(0, 8);
   const residents = snapshot?.residents.map(row => row.residentId) ?? [];
-  const residentNames: Record<string, string> = { ...names, ...Object.fromEntries(snapshot?.profiles.map((p) => [p.residentId, p.name]) ?? []) };
+  const residentNames: Record<string, string> = { ...names, [CITY_NPC.id]: CITY_NPC.name,
+    ...Object.fromEntries(snapshot?.profiles.map((p) => [p.residentId, p.name]) ?? []) };
   const selectedResident = selection?.kind === 'resident' && selection.id !== '03' ? selection.id : undefined;
+  const selected = snapshot?.residents.find(({ residentId }) => residentId === selectedResident);
+  const npc = selected?.npc;
   const selectedCafeVendor = selection?.kind === 'person' && selection.id === CAFE_VENDOR.id;
   const selectedWorksManager = selection?.kind === 'person' && selection.id === WORKS_MANAGER.id;
   const selectedAngler = selection?.kind === 'person' && selection.id === PIER_ANGLER.id;
@@ -301,6 +306,23 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const atWorkplace = selectedCafeVendor ? 'cafe' : selectedWorksManager || building === 'works' ? 'works'
     : selectedAngler ? 'pier' : building === 'forum' ? 'theatre' : building === 'market' ? 'market' : undefined;
   const ownBrief = snapshot?.works.briefs.find(brief => brief.residentId === ownResident);
+  const npcEvents = npc ? orderedEvents.filter(event => event.residentId === selectedResident).slice(0, 3) : [];
+  const npcShift = npc && snapshot?.life.careers[CITY_NPC.id]?.shift;
+  const npcHobby = npc && snapshot?.life.hobbies.activities.find(activity => activity.residentId === CITY_NPC.id);
+  let npcActivity: string | undefined;
+  if (snapshot && selected && npc) {
+    const movement = selected.movement;
+    npcActivity = '现在在' + (movement?.locationLabel ?? CITY_PLACES[selected.place]);
+    if (snapshot.life.resting.includes(CITY_NPC.id) || snapshot.life.homeResting.includes(CITY_NPC.id)) {
+      npcActivity = '正在休息';
+    } else if (npcShift?.stage === 'working') {
+      npcActivity = `正在${CITY_JOBS[npcShift.jobId].workplace}值班`;
+    } else if (npcHobby?.stage === 'active') {
+      npcActivity = npcHobby.label;
+    } else if (movement?.status === 'walking') {
+      npcActivity = '正在前往' + (movement.locationLabel ?? CITY_PLACES[movement.destination.place]);
+    }
+  }
   const canFollowOwn = ownResident && live3d && reports[ownResident] && reports[ownResident]?.status !== 'unavailable';
   return <div className={base.page}>
     <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} aria-label="共享城市观察">
@@ -358,7 +380,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const engine = snapshot?.engines.find(({ residentId }) => residentId === id);
           const modelRun = id === ownResident ? snapshot?.ownModelRun : undefined;
           const profile = snapshot?.profiles.find(({ residentId }) => residentId === id);
-          const avatar = profile?.avatar ?? (id === '02' ? 'builder' : 'citizen');
+          const avatar = profile?.avatar ?? (id === CITY_NPC.id ? CITY_NPC.avatar : id === '02' ? 'builder' : 'citizen');
           const explorationLine = exploration.filter(line => line.residentId === id
             && (snapshot?.serverTime ?? 0) - line.happenedAt < EXPLORATION_LINE_MS).at(-1);
           const resident = snapshot?.residents.find(({ residentId }) => residentId === id);
@@ -381,7 +403,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const waitingSurvey = task?.status === 'accepted' && survey?.arrived.includes(id);
           return <article key={id} className={styles.resident} data-resident={id}>
             <div className={styles.residentIdentity}><span className={styles.portrait}><ResidentPortrait avatar={avatar} size={80} /></span>
-              <div className={styles.identityText}><b><span className={styles.residentNumber}>{id}</span>{profile?.name ?? names[id]}</b><small>{engine?.driver === 'MODEL'
+              <div className={styles.identityText}><b><span className={styles.residentNumber}>{id === CITY_NPC.id ? 'NPC' : id}</span>{residentNames[id]}</b><small>{resident?.npc ? '城市常驻居民' : engine?.driver === 'MODEL'
               ? ({ starting: '模型 Agent 正在启动', running: '模型 Agent 自主运行中', paused: '模型 Agent 已暂停', finished: '模型 Agent 本轮结束', error: '模型 Agent 运行失败' })[engine.status]
               : engine?.driver === 'EXTERNAL' ? (engine.connected ? '外接 Agent 最近活跃' : '等待 Agent 接入')
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small>
@@ -459,8 +481,13 @@ export function SharedCity({ children }: { children: ReactNode }) {
         focusActive={selection?.kind === 'building' || selection?.kind === 'person' ? focusedBuilding === selection.id : Boolean(selectedResident && selectedResident === ownResident && view === 'self')}
         followResident={ownResident}
         residentIds={residents} residentNames={residentNames} residentReport={selectedResident ? reports[selectedResident] : undefined}
+        residentActivityLabel={npc ? npcActivity : undefined}
         managerPresent cafeVendor pierAngler heading={explorerHeading} onOpen={() => inspect(null)} onClose={closeExplorer}
         onSelect={inspect} onFocus={focusSelection}>
+        {npc && npcEvents.length > 0 && <section className={styles.cafeVendor} aria-label={npc.name + '的近况'}>
+          <h3 className={styles.worksHeading}>最近经历</h3>
+          <ul>{npcEvents.map(event => <li key={event.id}>{event.text.replaceAll(CITY_NPC.id + ' 号', npc.name)}</li>)}</ul>
+        </section>}
         {selectedCafeVendor && <SharedNpcPanel key="cafe" kind="cafe" snapshot={snapshot} connected={status === 'live'} />}
         {selectedWorksManager && <SharedNpcPanel key="works" kind="works" snapshot={snapshot} connected={status === 'live'}
           onFollow={live3d && ownResident ? followOwn : undefined} />}
@@ -555,7 +582,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         </section>}
         <div className={styles.panelHead}><h3>最近发生</h3><small>{snapshot ? `事件 #${Number(snapshot.revision) + (social?.revision ?? 0) + (survey?.revision ?? 0)}` : '等待连接'}</small></div>
         {events.length ? <ol className={styles.activityList}>{events.map((event) => <li key={event.id}><i data-resident={event.residentId} />
-          <div>{event.text}</div>
+          <div>{event.text.replaceAll(CITY_NPC.id + ' 号', CITY_NPC.name)}</div>
           <time dateTime={new Date(event.happenedAt).toISOString()}>{new Date(event.happenedAt).toLocaleTimeString('zh-CN', { hour12: false })}</time>
         </li>)}</ol> : <p>等待居民首次行动。所有位置和事件都来自同一个服务端存档。</p>}
         <div className={styles.journalFooter}>{snapshot?.running === false ? '本轮规则活动暂未继续' : '链下规则模拟 · 非链上交易'} {live3d && fps > 0 && <span>{fps} FPS</span>}</div>

@@ -1,5 +1,6 @@
-import { SHARED_PILOT_PROVENANCE, SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotPlaceId, type SharedPilotResidentId } from '@agent-republic/domain';
+import { SHARED_PILOT_PROVENANCE, sharedPilotMoveRequestSchema, type SharedPilotPlaceId, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
+import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { CITY_PLACES, type CityDestination } from './city-movement';
 import { freeTimeChoices, IDLE_PAUSE_MS } from './shared-pilot-free-time';
@@ -48,7 +49,7 @@ export const CITY_SOCIAL = {
 type Resident = SharedPilotResidentId;
 const jobSchema = z.enum(['cafe', 'works', 'market', 'pier', 'theatre']);
 const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']);
-const targetSchema = z.custom<Resident>(value => SHARED_CITY_RESIDENT_IDS.some(id => id === value));
+const targetSchema = z.custom<Resident>(value => SHARED_SIMULATION_RESIDENT_IDS.some(id => id === value));
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const lifeActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('setRoutine'), requestId, enabled: z.boolean() }).strict(),

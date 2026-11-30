@@ -16,6 +16,7 @@ import { ruleNoteReply } from './shared-pilot-rule-notes';
 import type { BenchRest } from './shared-pilot-bench';
 import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
+import { CITY_NPC } from './shared-pilot-city-npc';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -63,9 +64,10 @@ export class SharedPilotRuntime {
   private readonly modelRuns = new Map<SharedPilotResidentId, SharedPilotModelRun>();
 
   constructor(file: string, private readonly clock: () => number = Date.now, private readonly socialEnabled = true,
-    private readonly externalResidents: readonly SharedPilotResidentId[] = []) {
+    private readonly externalResidents: readonly SharedPilotResidentId[] = [], seedCityNpc = false) {
     this.store = new SharedPilotStore(file, clock);
     try {
+      if (seedCityNpc) this.store.seedCityNpc();
       this.connections = this.store.residentIds().map((residentId) => ({
         residentId, token: this.store.issueCredential(residentId, 3600000).token, decisions: 0,
       }));
@@ -490,6 +492,7 @@ export class SharedPilotRuntime {
         }
         continue;
       }
+      if (connection.residentId === CITY_NPC.id) continue;
       if (observation.life.outing || Object.values(observation.life.careers).some(career => career.shift && career.shift.stage !== 'completed')) continue;
       if (observation.cafe.orders.some(order => order.stage !== 'completed')) continue;
       if (observation.works.visits.some(visit => visit.stage !== 'completed')) continue;

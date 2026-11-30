@@ -40,11 +40,12 @@ import { settleWelcome, wantsCompany, wishInterest } from './shared-pilot-welcom
 import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
+import { CITY_NPC, SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 15;
-type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
+const SCHEMA_VERSION = 16;
+type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -77,7 +78,7 @@ const V6_TABLES = [...V5_TABLES, 'shared_pilot_cafe_orders'].sort();
 const V7_TABLES = [...V6_TABLES, 'shared_pilot_fishing'].sort();
 const EXPECTED_TABLES = [...V7_TABLES, 'shared_pilot_works_goals'].sort();
 const PLACES_SQL = SHARED_PILOT_PLACE_IDS.map(id => `'${id}'`).join(',');
-const RESIDENT_IDS_SQL = SHARED_CITY_RESIDENT_IDS.map(id => `'${id}'`).join(',');
+const RESIDENT_IDS_SQL = SHARED_SIMULATION_RESIDENT_IDS.map(id => `'${id}'`).join(',');
 const createResidentsTable = (table: string) => `CREATE TABLE ${table} (
   id TEXT PRIMARY KEY CHECK(id IN (${RESIDENT_IDS_SQL})),
   place TEXT NOT NULL CHECK(place IN (${PLACES_SQL}))
@@ -224,7 +225,7 @@ function workDestination(job: JobId, actor: SharedPilotResidentId) {
 }
 
 function homeArrivalPoint(home: HomeId, actor: SharedPilotResidentId): CityPoint {
-  const offset = SHARED_CITY_RESIDENT_IDS.indexOf(actor) * .95;
+  const offset = SHARED_SIMULATION_RESIDENT_IDS.indexOf(actor) * .95;
   return home === 'garden' ? residentialArrivalPoint(offset) : [48 - offset, .19, -165.3];
 }
 
@@ -301,7 +302,7 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14) &&
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15) &&
           JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
@@ -394,7 +395,7 @@ export class SharedPilotStore {
         this.db.exec(`ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_at INTEGER;
           ALTER TABLE shared_pilot_cafe_orders ADD COLUMN prepared_by TEXT REFERENCES shared_pilot_residents(id);`);
       }
-      if (version < 15) this.db.exec(`
+      if (version < 16) this.db.exec(`
         ${createResidentsTable('shared_pilot_residents_next')}
         ${createMovesTable('shared_pilot_moves_next', 'shared_pilot_residents_next')}
         INSERT INTO shared_pilot_residents_next SELECT * FROM shared_pilot_residents;
@@ -442,6 +443,25 @@ export class SharedPilotStore {
   private residentPosition(id: SharedPilotResidentId, place: SharedPilotPlaceId, at: number): CityPoint {
     const movement = this.lastMove(id);
     return movement ? positionOnWalk(toWalk(movement), at) : initialPosition(id, place);
+  }
+
+  seedCityNpc() {
+    this.transaction(at => {
+      const { changes } = this.db.prepare('INSERT OR IGNORE INTO shared_pilot_residents (id,place) VALUES (?,?)').run(CITY_NPC.id, 'plaza');
+      if (!changes) return;
+      const social = this.readSocial();
+      const life = social.life ??= emptyLife();
+      registerLifeResident(life, CITY_NPC.id, at);
+      life.careers[CITY_NPC.id]!.jobId = 'market';
+      const routine = life.routines![CITY_NPC.id]!;
+      routine.enabled = true;
+      routine.enabledAt = at;
+      routine.nextWorkAt = at;
+      const hobbies = life.hobbies ??= emptyHobbies();
+      selectInterest(hobbies, CITY_NPC.id, 'photo', true);
+      selectSocialStyle(hobbies, CITY_NPC.id, 'social');
+      this.saveSocial(social);
+    });
   }
 
   autonomousResidents() {
@@ -512,14 +532,14 @@ export class SharedPilotStore {
       resident = this.db.prepare('SELECT resident_id FROM shared_pilot_profiles WHERE access_hash=? AND access_expires_at>?')
         .get(hashToken(`access:${token}`), at)?.resident_id;
     }
-    if (!SHARED_CITY_RESIDENT_IDS.some((id) => id === resident)) {
+    if (!SHARED_SIMULATION_RESIDENT_IDS.some((id) => id === resident)) {
       throw new SharedPilotError('AUTH_REQUIRED', 'An active shared pilot credential is required.');
     }
     return resident as SharedPilotResidentId;
   }
 
   private assertResident(residentId: SharedPilotResidentId) {
-    if (!SHARED_CITY_RESIDENT_IDS.includes(residentId)) throw new SharedPilotError('INVALID_REQUEST', 'Unknown shared pilot resident.');
+    if (!SHARED_SIMULATION_RESIDENT_IDS.includes(residentId)) throw new SharedPilotError('INVALID_REQUEST', 'Unknown shared pilot resident.');
   }
 
   private browserProfile(session: string, at: number) {
@@ -545,7 +565,7 @@ export class SharedPilotStore {
         throw new SharedPilotError('CONFLICT', '当前账号已经有一个居民。');
       }
       const occupied = this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all();
-      const residentId = profileResidents.find((id) => !occupied.some((row) => row.resident_id === id));
+      const residentId = profileResidents.find((id) => SHARED_CITY_RESIDENT_IDS.includes(id) && !occupied.some((row) => row.resident_id === id));
       if (!residentId) throw new SharedPilotError('CONFLICT', '本机共享城市名额已满，请返回城市查看。');
       this.assertResident(residentId);
       this.settle(at);
@@ -1454,6 +1474,7 @@ export class SharedPilotStore {
   private lifeContext(at: number, social: SocialState, survey: SurveyState) {
     const residents = this.socialResidents(at, social.life?.hobbies);
     const profiles = new Set(this.db.prepare('SELECT resident_id FROM shared_pilot_profiles').all().map(row => row.resident_id));
+    if (residents.some(({ residentId }) => residentId === CITY_NPC.id)) profiles.add(CITY_NPC.id);
     const booked = meetingActive(social.meeting) || surveyActive(survey.task);
     const inspections = this.activeInspections(at);
     const free = (actor: SharedPilotResidentId) => {
@@ -1626,7 +1647,7 @@ export class SharedPilotStore {
             return this.lastMove(actor)!.request_id;
           },
           hobby: action => {
-            if (!this.db.prepare('SELECT 1 FROM shared_pilot_profiles WHERE resident_id=?').get(actor)) {
+            if (actor !== CITY_NPC.id && !this.db.prepare('SELECT 1 FROM shared_pilot_profiles WHERE resident_id=?').get(actor)) {
               throw new SharedPilotError('AUTH_REQUIRED', '请先创建自己的居民。');
             }
             const hobbies = life.hobbies ??= emptyHobbies();
@@ -1820,6 +1841,7 @@ export class SharedPilotStore {
             : atDock?.point ?? atCounter?.point ?? hobbyRunPosition(social.life?.hobbies, id, at)
               ?? (movement ? positionOnWalk(toWalk(movement), at) : initialPosition(id, place)),
           movement: movement ? publicMovement(movement) : null,
+          ...(id === CITY_NPC.id && { npc: { name: CITY_NPC.name, avatar: CITY_NPC.avatar } }),
         };
       });
       const events = (this.db.prepare(`SELECT e.seq, m.resident_id, m.destination, e.kind, e.happened_at,
@@ -1863,7 +1885,7 @@ export class SharedPilotStore {
         const working = shift && at >= shift.arrivesAt && at < shift.endsAt;
         const fishingVisit = fishing.visits.find(visit => visit.residentId === peer.residentId && visit.stage !== 'completed');
         return [{ id: `resident.${peer.residentId}`, kind: 'resident' as const, metres: Math.round(distance),
-          name: profiles.find(profile => profile.residentId === peer.residentId)?.name ?? `${peer.residentId} 号居民`,
+          name: peer.npc?.name ?? profiles.find(profile => profile.residentId === peer.residentId)?.name ?? `${peer.residentId} 号居民`,
           activity: peer.movement?.status === 'walking' ? '正在路上' : working ? `正在${CITY_JOBS[shift.jobId].workplace}当班`
             : activeOuting(social.life, peer.residentId, at) ? '正在咖啡街赴约'
             : fishingVisit ? FISHING_STATUS[fishingVisit.stage]

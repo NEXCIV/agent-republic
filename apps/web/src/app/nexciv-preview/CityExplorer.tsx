@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode, RefObject } from 'react';
 import { CITY_PLACES } from '../../lib/city-movement';
+import { CITY_NPC } from '../../lib/shared-pilot-city-npc';
 import type { AgentReport, FollowId, WalkLandmarkId, WalkSelection } from './walk';
 import { WORKS_MANAGER } from './CityVisitPanel';
 import { CAFE_VENDOR, CAFE_VENDOR_NAME } from '../../lib/shared-pilot-cafe';
@@ -42,6 +43,7 @@ type Props = {
   focusActive: boolean;
   followResident?: FollowId | null;
   residentReport?: AgentReport;
+  residentActivityLabel?: string;
   residentIds: readonly FollowId[];
   residentNames?: Partial<Record<FollowId, string>>;
   cafeLink?: boolean;
@@ -57,7 +59,7 @@ type Props = {
   onFocus: (selection: WalkSelection) => void;
 };
 
-export function CityExplorer({ className, selection, open, sceneState, focusActive, followResident, residentReport, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
+export function CityExplorer({ className, selection, open, sceneState, focusActive, followResident, residentReport, residentActivityLabel, residentIds, residentNames, cafeLink = false, workerStatus, managerPresent, cafeVendor, pierAngler, children, heading, onOpen, onClose, onSelect, onFocus }: Props) {
   if (!open) return null;
 
   const landmark = selection?.kind === 'building' ? LANDMARKS[selection.id] : undefined;
@@ -72,8 +74,8 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
   const marketGuest = selection?.kind === 'resident' && selection.id === '02' && workerStatus !== undefined;
   const canFocus = sceneState === 'ready' && (selection?.kind === 'building' || person?.present || (marketGuest && workerStatus)
     || (residentReport !== undefined && residentReport.status !== 'unavailable'));
-  const residentStatus = sceneState === 'fallback' ? '静态预览中无法获取实时位置'
-    : marketGuest ? workerStatus ?? '在街角市集活动' : residentActivity(residentReport);
+  const residentStatus = residentActivityLabel ?? (sceneState === 'fallback' ? '静态预览中无法获取实时位置'
+    : marketGuest ? workerStatus ?? '在街角市集活动' : residentActivity(residentReport));
   const showFocus = selection?.kind !== 'resident' || followResident === undefined || selection.id === followResident;
 
   return <aside id="city-explorer" className={className ? `${styles.explorer} ${className}` : styles.explorer} aria-labelledby="city-explorer-title">
@@ -83,7 +85,7 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
     </header>
     <h2 ref={heading} id="city-explorer-title" tabIndex={-1} className={styles.explorerTitle}>{name}</h2>
     {selection ? <div className={styles.explorerDetail}>
-      <p className={styles.explorerMeta}>{landmark ? landmark.area : selection.kind === 'resident' ? `${selection.id} 号居民 · 模拟行为` : `${person?.place} · 模拟居民`}</p>
+      <p className={styles.explorerMeta}>{landmark ? landmark.area : selection.kind === 'resident' ? (selection.id === CITY_NPC.id ? '常驻居民 · NPC' : `${selection.id} 号居民 · 模拟行为`) : `${person?.place} · 模拟居民`}</p>
       {landmark ? <p className={styles.explorerDescription}>{landmark.description}</p> : !person && <p className={styles.explorerDescription} aria-live="polite">
         {residentStatus}
       </p>}
@@ -106,8 +108,9 @@ export function CityExplorer({ className, selection, open, sceneState, focusActi
       <h3>居民</h3>
       <ul aria-label="居民">
         {residentIds.map((id) => <li key={id}>
-          <button type="button" aria-label={`${id} 号居民`} onClick={() => onSelect({ kind: 'resident', id })}>
-            <span>{id} 号居民</span><small>{residentNames?.[id] ?? RESIDENTS[id]}</small>
+          <button type="button" aria-label={id === CITY_NPC.id ? CITY_NPC.name : `${id} 号居民`} onClick={() => onSelect({ kind: 'resident', id })}>
+            {id === CITY_NPC.id ? <><span>{CITY_NPC.name}</span><small>常驻居民 · NPC</small></>
+              : <><span>{id} 号居民</span><small>{residentNames?.[id] ?? RESIDENTS[id]}</small></>}
           </button>
         </li>)}
         {managerPresent && <li>

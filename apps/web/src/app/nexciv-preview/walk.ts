@@ -26,6 +26,7 @@ import { createDuskReflection, lightOverview, lightStreetSurfaces } from './over
 import { landscapeVisibility, LANDSCAPE_REGION, regionFor, substituteLandscapeRetail } from './city-landscape';
 import { createTraffic, removeParkedVehicles } from './traffic';
 import { createCityCrowd, type PedestrianPath } from './city-crowd';
+import { CITY_NPC } from '../../lib/shared-pilot-city-npc';
 import { CAFE_VENDOR, cafePose } from '../../lib/shared-pilot-cafe';
 import { coffeeVendorPose, createCoffeeService } from './coffee-service';
 import { WORKS_MANAGER, WORKS_MANAGER_POSITION } from '../../lib/shared-pilot-works';
@@ -581,7 +582,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
   function addMarker(id: ActorId) {
     if (!callbacks.onSelect || residentMarkers.has(id)) return;
     if (sharedMode ? id === '03' : id === CAFE_VENDOR.id || id === PIER_ANGLER.id) return;
-    const label = id === WORKS_MANAGER.id ? '工' : id === CAFE_VENDOR.id ? '咖' : id === PIER_ANGLER.id ? '钓' : id;
+    const label = id === WORKS_MANAGER.id ? '工' : id === CAFE_VENDOR.id ? '咖' : id === PIER_ANGLER.id ? '钓' : id === CITY_NPC.id ? '林' : id;
     const material = sharedMode ? createResidentMarkerMaterial(label, id === '02' ? '#79bab7' : '#f0b90b') : markerMaterial;
     if (!material) return;
     if (sharedMode) sharedMarkerMaterials.push(material);
@@ -2167,7 +2168,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
       if (ended || contextLost) { disposeModel(asset.scene); return; }
       crowdAssets.push(asset);
       for (const path of paths) {
-        if (path.model === id) population.add(asset, path);
+        if (path.model === id && (!sharedMode || path.id !== CITY_NPC.originalPath)) population.add(asset, path);
       }
     }));
   }
@@ -2622,10 +2623,10 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         if (mode === 'follow' && followed !== owner) setView('overview');
       }
       if (!sharedMode || !snapshot) return;
-      for (const { residentId: id } of snapshot.residents) {
+      for (const { residentId: id, npc } of snapshot.residents) {
         addMarker(id);
         const avatar = snapshot.profiles.find((profile) => profile.residentId === id)?.avatar;
-        void loadSharedActor(id, SHARED_AVATARS[avatar ?? (id === '01' ? 'citizen' : 'builder')].asset);
+        void loadSharedActor(id, npc ? CITY_NPC.asset : SHARED_AVATARS[avatar ?? (id === '01' ? 'citizen' : 'builder')].asset);
       }
     },
     syncCity(observation) {

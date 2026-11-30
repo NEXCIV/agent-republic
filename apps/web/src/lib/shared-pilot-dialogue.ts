@@ -1,11 +1,12 @@
-import { SHARED_CITY_RESIDENT_IDS, SHARED_PILOT_PLACE_IDS, sharedPilotMoveRequestSchema, sharedPilotSpeechSchema, type SharedPilotResidentId as Resident, type SharedPilotPlaceId as Place } from '@agent-republic/domain';
+import { SHARED_PILOT_PLACE_IDS, sharedPilotMoveRequestSchema, sharedPilotSpeechSchema, type SharedPilotResidentId as Resident, type SharedPilotPlaceId as Place } from '@agent-republic/domain';
 import { z } from 'zod';
+import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { safePilotSpeech } from './shared-pilot-exploration';
 
 export const peerText = sharedPilotSpeechSchema.refine(text => safePilotSpeech(text) && !/nxc_(?:return|shared)_/i.test(text));
 export const peerTalkSchema = z.object({
   action: z.literal('peerTalk'), requestId: sharedPilotMoveRequestSchema.shape.requestId,
-  target: z.custom<Resident>(v => SHARED_CITY_RESIDENT_IDS.some(id => id === v)), text: peerText,
+  target: z.custom<Resident>(v => SHARED_SIMULATION_RESIDENT_IDS.some(id => id === v)), text: peerText,
   replyTo: z.string().uuid().optional(), planPlace: z.enum(SHARED_PILOT_PLACE_IDS).optional(),
   planDecision: z.enum(['accept', 'decline']).optional(),
 }).strict();

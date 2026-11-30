@@ -1,5 +1,6 @@
-import { SHARED_CITY_RESIDENT_IDS, sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
+import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
+import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import type { StallSite } from './shared-pilot-breakfast';
 
 export const COVER_SECONDS = [15, 30] as const;
@@ -13,7 +14,7 @@ const offerId = z.string().uuid();
 export const stallCoverActions = [
   z.object({ action: z.literal('offerStallCover'), requestId, stallId, previousOfferId: offerId.optional(),
     wage: z.number().int().min(1).max(COVER_MAX_WAGE), seconds: z.union([z.literal(15), z.literal(30)]),
-    target: z.custom<Resident>(value => SHARED_CITY_RESIDENT_IDS.some(id => id === value)).optional() }).strict(),
+    target: z.custom<Resident>(value => SHARED_SIMULATION_RESIDENT_IDS.some(id => id === value)).optional() }).strict(),
   z.object({ action: z.literal('acceptStallCover'), requestId, stallId, offerId }).strict(),
   z.object({ action: z.literal('cancelStallCover'), requestId, stallId, offerId }).strict(),
   z.object({ action: z.literal('declineStallCover'), requestId, stallId, offerId }).strict(),

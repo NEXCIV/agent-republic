@@ -22,7 +22,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 47;
+const PILOT_RUNTIME_VERSION = 48;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -72,7 +72,7 @@ function pilotFor(file: string, externalResidents: readonly SharedPilotResidentI
     || state.nexcivSharedPilot.version !== PILOT_RUNTIME_VERSION) {
     state.nexcivSharedPilot?.runtime.close();
     state.nexcivSharedPilot = undefined;
-    const pilot = new SharedPilotRuntime(file, Date.now, true, externalResidents);
+    const pilot = new SharedPilotRuntime(file, Date.now, true, externalResidents, process.env.NODE_ENV === 'development');
     pilot.start();
     state.nexcivSharedPilot = { version: PILOT_RUNTIME_VERSION, file, external, runtime: pilot };
   }
