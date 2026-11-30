@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,7 @@ it('opens a version 8 pilot database with its old place constraint and preserves
     store.close();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite')!;
     const legacy = new DatabaseSync(file);
+    dropExchangeTables(legacy);
     try {
       legacy.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;');
       for (const table of ['shared_pilot_residents', 'shared_pilot_moves']) {

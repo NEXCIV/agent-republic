@@ -333,7 +333,7 @@ function settleBreakfastStall(life: LifeState, market: BreakfastMarket, stall: A
 }
 
 export function advanceLife(life: LifeState, at: number, arrival: Parameters<typeof settlePlans>[2],
-  tripArrival?: (who: Resident, tripId: string) => number | undefined) {
+  tripArrival?: (who: Resident, tripId: string) => number | undefined, payPublicWage?: (tickets: number) => void) {
   let changed = settlePlans(life.dialogues, at, arrival, (plan, at) => {
     log(life, { kind: 'PLAN_FULFILLED', residentId: plan.from, target: plan.to, happenedAt: at,
       text: `${plan.from} 和 ${plan.to} 都已抵达${CITY_PLACES[plan.place]}，完成了两人的约定。` });
@@ -422,6 +422,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     routine.nextWorkAt = shift.endsAt + SHIFT_INTERVAL_MS;
     const wage = SHIFT_WAGE + (tasks > 0 ? WORK_BONUS : 0);
     (life.tickets ??= {})[id] = balanceOf(life, id) + wage;
+    payPublicWage?.(wage);
     recordRoutine(routine, shift.endsAt, '结束' + CITY_JOBS[shift.jobId].title + '的班次', {
       energyChange: ENERGY_CHANGE.shift, ticketChange: wage,
       reason: tasks > 0 ? '班次工资与当班工作奖金' : '班次工资',

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1112,6 +1113,7 @@ sqliteTest('keeps two residents’ leases private and moves a resident when thei
         db.exec('ALTER TABLE ' + previousTable + ' RENAME TO ' + table);
       }
       db.exec('CREATE UNIQUE INDEX shared_pilot_active_movement ON shared_pilot_moves(resident_id) WHERE completed_at IS NULL;');
+      dropExchangeTables(db);
       db.exec('PRAGMA user_version=14; COMMIT;');
     } finally { db.close(); }
     expect((await t.get(a.cookie)).events).toEqual(previous);
@@ -2549,6 +2551,7 @@ sqliteTest('migrates a two-resident v13 city and preserves its pending private i
     test.restart();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
     const db = new DatabaseSync(test.file);
+    dropExchangeTables(db);
     try {
       db.exec(`PRAGMA foreign_keys=OFF;
         BEGIN;

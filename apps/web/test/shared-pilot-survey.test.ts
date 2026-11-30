@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +118,7 @@ describe.skipIf(!process.getBuiltinModule?.('node:sqlite'))('shared construction
     s.close(); store = undefined;
     const sqlite = process.getBuiltinModule!('node:sqlite') as typeof import('node:sqlite');
     const db = new sqlite.DatabaseSync(file);
+    dropExchangeTables(db);
     // Fresh temporary fixture emulates a v2 file.
     db.exec('DROP TABLE shared_pilot_works_goals; DROP TABLE shared_pilot_fishing; DROP TABLE shared_pilot_cafe_orders; DROP TABLE shared_pilot_profiles; DROP TABLE shared_pilot_survey; PRAGMA user_version=2'); db.close();
     const migrated = open();

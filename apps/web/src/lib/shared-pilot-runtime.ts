@@ -18,6 +18,8 @@ import type { CouncilRead, SharedTheatreAction } from './shared-pilot-civic';
 import type { LifeAction } from './shared-pilot-life';
 import { PIER_FISHER, cityNpc } from './shared-pilot-city-npc';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from './shared-pilot-routine';
+import { SharedExchangeFeed } from './shared-pilot-exchange-market';
+import type { ExchangeAction } from './shared-pilot-exchange';
 
 type Observation = ReturnType<SharedPilotStore['observe']>;
 type RuleConnection = { residentId: SharedPilotResidentId; token: string; decisions: number };
@@ -63,9 +65,11 @@ export class SharedPilotRuntime {
   private failure = false;
   private readonly lastExternalCallAt = new Map<SharedPilotResidentId, number>();
   private readonly modelRuns = new Map<SharedPilotResidentId, SharedPilotModelRun>();
+  private nextExchangeAt = 0;
 
   constructor(file: string, private readonly clock: () => number = Date.now, private readonly socialEnabled = true,
-    private readonly externalResidents: readonly SharedPilotResidentId[] = [], seedCityNpcs = false) {
+    private readonly externalResidents: readonly SharedPilotResidentId[] = [], seedCityNpcs = false,
+    private readonly exchangeFeed = new SharedExchangeFeed()) {
     this.store = new SharedPilotStore(file, clock);
     try {
       if (seedCityNpcs) this.store.seedCityNpcs();
@@ -77,6 +81,16 @@ export class SharedPilotRuntime {
       this.store.close();
       throw error;
     }
+  }
+
+  exchangeView(session: string, residents: readonly SharedPilotResidentId[], before?: number) {
+    const at = this.clock();
+    this.exchangeFeed.refresh(at);
+    return this.store.exchangeView(this.exchangeFeed.view(at), session, residents, before);
+  }
+
+  exchangeCommand(session: string, residents: readonly SharedPilotResidentId[], command: ExchangeAction) {
+    return this.store.exchangeCommand(this.exchangeFeed.source, session, residents, command);
   }
 
   /** The HTTP adapter derives the resident from its server-side credential configuration. */
@@ -430,6 +444,12 @@ export class SharedPilotRuntime {
   tick() {
     if (this.failure) return;
     const firstObservation = this.observeConnection(this.connections[0]!);
+    const marketAt = firstObservation.serverTime;
+    if (marketAt >= this.nextExchangeAt) {
+      this.nextExchangeAt = marketAt + 2_000;
+      this.exchangeFeed.refresh(marketAt);
+      this.store.advanceExchange(this.exchangeFeed.view(marketAt));
+    }
     const external = this.externallyControlled(firstObservation.profiles);
     const appointment = firstObservation.fishing.visits.find(visit => visit.driver === 'rules' && visit.lake?.canChoose);
     if (appointment && !this.modelRuns.get(appointment.residentId)?.active) {

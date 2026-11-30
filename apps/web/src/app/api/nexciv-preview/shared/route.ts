@@ -17,12 +17,14 @@ import { explorationActionSchema } from '../../../../lib/shared-pilot-exploratio
 import { resolvePlayerNoteSchema, submitPlayerNoteSchema } from '../../../../lib/shared-pilot-notes';
 import { benchRestSchema } from '../../../../lib/shared-pilot-bench';
 import { councilReadSchema, sharedTheatreSchema } from '../../../../lib/shared-pilot-civic';
+import { exchangeActionSchema } from '../../../../lib/shared-pilot-exchange';
+import { SharedExchangeFeed } from '../../../../lib/shared-pilot-exchange-market';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 50;
+const PILOT_RUNTIME_VERSION = 52;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -67,12 +69,14 @@ function matches(expected: string | undefined, supplied: string) {
 }
 
 function pilotFor(file: string, externalResidents: readonly SharedPilotResidentId[]) {
-  const external = externalResidents.join(',');
+  const exchangeSource = process.env.NEXCIV_EXCHANGE_FEED === 'demo' || process.env.NODE_ENV !== 'development' ? 'demo' : 'binance';
+  const external = externalResidents.join(',') + ':' + exchangeSource;
   if (!state.nexcivSharedPilot || state.nexcivSharedPilot.file !== file || state.nexcivSharedPilot.external !== external
     || state.nexcivSharedPilot.version !== PILOT_RUNTIME_VERSION) {
     state.nexcivSharedPilot?.runtime.close();
     state.nexcivSharedPilot = undefined;
-    const pilot = new SharedPilotRuntime(file, Date.now, true, externalResidents, process.env.NODE_ENV === 'development');
+    const pilot = new SharedPilotRuntime(file, Date.now, true, externalResidents, process.env.NODE_ENV === 'development',
+      new SharedExchangeFeed(exchangeSource));
     pilot.start();
     state.nexcivSharedPilot = { version: PILOT_RUNTIME_VERSION, file, external, runtime: pilot };
   }
@@ -90,6 +94,12 @@ export function GET(request: NextRequest) {
   try {
     const pilot = pilotFor(file, config.externalResidents);
     const session = request.cookies.get(profileCookie)?.value;
+    if (request.nextUrl.searchParams.get('exchange') === '1') {
+      const before = request.nextUrl.searchParams.get('before');
+      const cursor = before === null ? undefined : Number(before);
+      if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 1)) return json({ error: '无效的复盘页码。' }, 400);
+      return json(pilot.exchangeView(session ?? '', config.profileResidents, cursor));
+    }
     if (profile) {
       const view = pilot.profile(session ?? '');
       if (!view.profile || !config.profileResidents.includes(view.profile.residentId)) return json({ profile: null, hasKey: false, modelRun: null, mcpConnected: false });
@@ -147,6 +157,8 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
   if (!body) return json({ error: '角色操作无效。' }, 400);
   const session = request.cookies.get(profileCookie)?.value ?? '';
   const pilot = pilotFor(file, config.externalResidents);
+  const exchange = exchangeActionSchema.safeParse(body);
+  if (exchange.success) return json(pilot.exchangeCommand(session, config.profileResidents, exchange.data));
   const life = lifeActionSchema.safeParse(body);
   if (life.success) return json(pilot.lifeAction(session, config.profileResidents, life.data));
   const note = submitPlayerNoteSchema.safeParse(body);

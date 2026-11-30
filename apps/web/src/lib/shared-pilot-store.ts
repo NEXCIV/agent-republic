@@ -26,7 +26,7 @@ import { COUNCIL_NOTICE_APPROACH, COUNCIL_NOTICE_READING_SPOT } from './council-
 import { councilProjection, councilRead, councilReadSchema, sharedTheatreSchema, sharedTheatreView, SHARED_THEATRE_RULES, theatreSeat } from './shared-pilot-civic';
 import { applyTheatreDecision, observeTheatre, theatreJourney, type TheatreContext } from './theatre-trial';
 import { CITY_JOBS, CITY_SOCIAL_RANGE, LifeActionError, activeOuting, activeShift, advanceLife, emptyLife, lifeActionSchema,
-  lifeProjection, marketRequests, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, type JobId, type LifeState } from './shared-pilot-life';
+  lifeProjection, marketRequests, registerLifeResident, residentRoutine, ownLife, performLife, settleHobbyMeetups, STARTER_TICKETS, type JobId, type LifeState } from './shared-pilot-life';
 import { HOMES, type HomeId } from './shared-pilot-housing';
 import { STALL_LABELS, stallsBusyUntil, type StallSite } from './shared-pilot-breakfast';
 import { deliveryOpen } from './shared-pilot-supply';
@@ -38,14 +38,16 @@ import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
 import { advanceGatherings } from './shared-pilot-gatherings';
 import { settleWelcome, wantsCompany, wishInterest } from './shared-pilot-welcome';
 import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
-import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
+import { advanceRests, ENERGY_CHANGE, HUNGER_THRESHOLD, hungerAt, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 import { CAFE_OWNER, CITY_NPCS, PIER_FISHER, SHARED_SIMULATION_RESIDENT_IDS, cityNpc } from './shared-pilot-city-npc';
+import { EXCHANGE_SQL, EXCHANGE_TABLES, ExchangeBook, ExchangeConflict, type ExchangeAction } from './shared-pilot-exchange';
+import type { ExchangeMarket } from './shared-pilot-exchange-market';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
 const APPLICATION_ID = 0x4e585350; // NXSP
-const SCHEMA_VERSION = 17;
-type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
+const SCHEMA_VERSION = 18;
+type LegacySchema = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
 const CREDENTIAL_LIFETIME = 3600000;
 const MAX_CREDENTIAL_LIFETIME = 86400000;
 const SPEED = 4;
@@ -76,7 +78,8 @@ const V3_TABLES = [...V2_TABLES, 'shared_pilot_survey'];
 const V5_TABLES = [...V3_TABLES, 'shared_pilot_profiles'].sort();
 const V6_TABLES = [...V5_TABLES, 'shared_pilot_cafe_orders'].sort();
 const V7_TABLES = [...V6_TABLES, 'shared_pilot_fishing'].sort();
-const EXPECTED_TABLES = [...V7_TABLES, 'shared_pilot_works_goals'].sort();
+const V17_TABLES = [...V7_TABLES, 'shared_pilot_works_goals'].sort();
+const EXPECTED_TABLES = [...V17_TABLES, ...EXCHANGE_TABLES].sort();
 const PLACES_SQL = SHARED_PILOT_PLACE_IDS.map(id => `'${id}'`).join(',');
 const RESIDENT_IDS_SQL = SHARED_SIMULATION_RESIDENT_IDS.map(id => `'${id}'`).join(',');
 const createResidentsTable = (table: string) => `CREATE TABLE ${table} (
@@ -286,6 +289,7 @@ export class SharedPilotStore {
   private readonly leisureEstimates = new Map<SharedPilotResidentId, { position: CityPoint; routes: Map<string, number | undefined> }>();
   private readonly coffee: CafeOrders;
   private readonly fishing: FishingVisits;
+  private readonly exchange: ExchangeBook;
   private transactionTime?: number;
 
   constructor(filename: string, private readonly clock: () => number) {
@@ -298,6 +302,7 @@ export class SharedPilotStore {
     this.db = new sqlite.DatabaseSync(file);
     this.coffee = new CafeOrders(this.db);
     this.fishing = new FishingVisits(this.db);
+    this.exchange = new ExchangeBook(this.db);
     try {
       // Reject unrelated DBs before setting WAL or running any schema changes.
       let migrateFrom: LegacySchema | undefined;
@@ -311,8 +316,8 @@ export class SharedPilotStore {
         if (application === APPLICATION_ID && (version === 4 || version === 5) && JSON.stringify(tables) === JSON.stringify(V5_TABLES)) migrateFrom = version;
         if (application === APPLICATION_ID && version === 6 && JSON.stringify(tables) === JSON.stringify(V6_TABLES)) migrateFrom = 6;
         if (application === APPLICATION_ID && version === 7 && JSON.stringify(tables) === JSON.stringify(V7_TABLES)) migrateFrom = 7;
-        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15 || version === 16) &&
-          JSON.stringify(tables) === JSON.stringify(EXPECTED_TABLES)) migrateFrom = version;
+        if (application === APPLICATION_ID && (version === 8 || version === 9 || version === 10 || version === 11 || version === 12 || version === 13 || version === 14 || version === 15 || version === 16 || version === 17) &&
+          JSON.stringify(tables) === JSON.stringify(V17_TABLES)) migrateFrom = version;
         if (!migrateFrom && (application !== APPLICATION_ID || version !== SCHEMA_VERSION || JSON.stringify(tables) !== JSON.stringify(EXPECTED_TABLES))) {
           throw new SharedPilotError('INCOMPATIBLE_DB', 'Refusing to open a non-pilot database.');
         }
@@ -352,6 +357,7 @@ export class SharedPilotStore {
         ${CAFE_ORDERS_TABLE}
         ${FISHING_TABLE}
         ${WORKS_GOALS_TABLE}
+        ${EXCHANGE_SQL}
       `);
       this.db.prepare('INSERT INTO shared_pilot_meta (id,logical_now) VALUES (1,?)').run(at);
       this.db.prepare('INSERT INTO shared_pilot_social (id,state) VALUES (1,?)').run(JSON.stringify(emptySocialState()));
@@ -420,6 +426,7 @@ export class SharedPilotStore {
         this.db.exec('ALTER TABLE shared_pilot_fishing ADD COLUMN lake_json TEXT');
       }
       if (version < 8) this.db.exec(WORKS_GOALS_TABLE);
+      if (version < 18) this.db.exec(EXCHANGE_SQL);
       if (!this.db.prepare('PRAGMA table_info(shared_pilot_profiles)').all().some(column => column.name === 'recovery_hash')) {
         this.db.exec(ADD_RECOVERY);
       }
@@ -571,6 +578,50 @@ export class SharedPilotStore {
     });
   }
 
+  exchangeView(market: ExchangeMarket, session: string, residents: readonly SharedPilotResidentId[], before?: number) {
+    return this.transaction(at => {
+      const id = this.browserProfile(session, at)?.residentId;
+      if (!id || !residents.includes(id)) return this.exchange.view(market);
+      return this.exchange.view(market, id, this.readSocial().life?.tickets?.[id] ?? STARTER_TICKETS, before);
+    });
+  }
+
+  exchangeCommand(source: ExchangeMarket['source'], session: string, residents: readonly SharedPilotResidentId[], command: ExchangeAction) {
+    return this.transaction(at => {
+      const id = this.browserProfile(session, at)?.residentId;
+      if (!id || !residents.includes(id)) throw new SharedPilotError('AUTH_REQUIRED', '请先返回自己的居民。');
+      this.settle(at);
+      const social = this.readSocial();
+      const balance = social.life?.tickets?.[id] ?? STARTER_TICKETS;
+      try {
+        const delta = this.exchange.command(id, command, balance, source);
+        if (delta !== 0) {
+          const life = social.life ??= emptyLife();
+          (life.tickets ??= {})[id] = balance + delta;
+          recordRoutine(residentRoutine(life, id), at, delta > 0 ? '从交易账户转回生活券' : '划入生活券到交易账户', { ticketChange: delta });
+          this.saveSocial(social);
+        }
+        return { accepted: true };
+      } catch (error) {
+        if (error instanceof ExchangeConflict) throw new SharedPilotError('CONFLICT', error.message);
+        throw error;
+      }
+    });
+  }
+
+  advanceExchange(market: ExchangeMarket) {
+    this.transaction(at => {
+      let life: LifeState | null | undefined;
+      this.exchange.advance(market, at, id => {
+        if (life === undefined) life = this.readSocial().life ?? null;
+        return {
+          lifeTickets: life?.tickets?.[id] ?? STARTER_TICKETS,
+          hungry: hungerAt(life?.routines?.[id]?.hungerClock, at) >= HUNGER_THRESHOLD,
+        };
+      });
+    });
+  }
+
   claim(details: SharedPilotProfileDraft, profileResidents: readonly SharedPilotResidentId[], currentSession: string) {
     return this.transaction((at) => {
       if (this.browserProfile(currentSession, at)) {
@@ -710,7 +761,7 @@ export class SharedPilotStore {
       if (!move || move.completed_at === null || move.started_at < since || move.destination !== where) return;
       const target = toWalk(move).points.at(-1);
       return target && localDistance(target, point(where)) <= CITY_SOCIAL_RANGE ? move.completed_at : undefined;
-    }, (who, tripId) => this.completedTripAt(who, tripId));
+    }, (who, tripId) => this.completedTripAt(who, tripId), tickets => this.exchange.payWage(tickets));
     const restChanged = advanceRests(social.life?.routines, at);
     if (meetingChanged || lifeChanged || hobbyChanged || restChanged || needsChanged) this.saveSocial(social);
     const survey = this.readSurvey();

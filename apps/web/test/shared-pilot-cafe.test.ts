@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -88,6 +89,7 @@ it('lets a resident choose to sip only their own collected coffee and recovers o
     now = order.arrivesAt + 10000;
     store.close();
     const old = new DatabaseSync(file);
+    dropExchangeTables(old);
     old.exec('ALTER TABLE shared_pilot_cafe_orders DROP COLUMN sipped_at; PRAGMA user_version=9;');
     old.close();
     store = new SharedPilotStore(file, () => now);

@@ -12,6 +12,7 @@ import { latestResidentActivity, type SharedPilotProfile } from '../../../lib/sh
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { createWalk, type AgentReport, type DistrictStatus, type WalkController, type WalkSelection } from '../walk';
 import { CityExplorer } from '../CityExplorer';
+import { CityExchange } from './CityExchange';
 import { PlayerNotes } from './PlayerNotes';
 import { SharedCivicPanel } from './SharedCivicPanel';
 import type { PlayerNoteView } from '../../../lib/shared-pilot-notes';
@@ -38,7 +39,7 @@ import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
-type CityPanel = 'directory' | 'activity' | 'hobbies' | 'gatherings' | 'housing' | 'career' | 'routine' | 'notes';
+type CityPanel = 'directory' | 'activity' | 'hobbies' | 'gatherings' | 'housing' | 'career' | 'routine' | 'notes' | 'exchange';
 type SharedCitySnapshot = SharedPilotView & { ownResidentId: ResidentId | null; ownModelRun: ModelRunView | null; ownNotes: PlayerNoteView[]; ownLife: OwnLifeView | null };
 const names: Record<ResidentId, string> = { '01': '城市居民', '02': '建设工人' };
 
@@ -157,6 +158,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (panel === 'directory') explorerHeading.current?.focus({ preventScroll: true });
   }, [panel, selection]);
+
+  useEffect(() => { world.current?.setViewportOffset(panel === 'exchange' ? .245 : 0); }, [panel, scene]);
 
   useEffect(() => {
     if (!panel) return;
@@ -330,7 +333,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   }
   const canFollowOwn = ownResident && live3d && reports[ownResident] && reports[ownResident]?.status !== 'unavailable';
   return <div className={base.page}>
-    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} aria-label="共享城市观察">
+    <section className={`${base.viewer} ${styles.viewer}`} data-joining={joining} data-panel-open={Boolean(panel)} data-exchange-open={panel === 'exchange'} aria-label="共享城市观察">
       {/* The existing original city render provides the loading and 2D fallback. */}
       <img className={base.poster} src="/nexciv-walk/city-dusk.webp" alt="湖畔城区俯视图" />
       <div ref={viewport} className={base.viewport} data-live={showCity} data-overview={overview} data-camera-mode={view} aria-hidden={!showCity} inert={!showCity} />
@@ -503,6 +506,10 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {selection?.kind === 'building' && selection.id === 'works' && <WorksSitePanel
           snapshot={snapshot} ownResident={ownResident} connected={status === 'live'}
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
+        {selection?.kind === 'building' && selection.id === 'governance' && <button type="button" className={styles.exchangeEntry} onClick={() => {
+          setPanel('exchange');
+          world.current?.select(null);
+        }}>进入交易所</button>}
         {selection?.kind === 'building' && (selection.id === 'governance' || selection.id === 'forum') && <SharedCivicPanel
           key={selection.id} kind={selection.id} snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
         {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
@@ -517,6 +524,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {lifeProps && selectedResident && ownResident && selectedResident !== ownResident && <ResidentSocialPanel
           key={selectedResident} {...lifeProps} names={residentNames} peer={selectedResident} />}
       </CityExplorer>
+      {panel === 'exchange' && <CityExchange key={ownProfile?.residentId ?? 'guest'} profile={ownProfile || undefined} onClose={closeExplorer} />}
       {snapshot && <HudPanel id="gatherings" title="街区活动" open={panel === 'gatherings'} onClose={closeExplorer}>
         <GatheringPanel life={snapshot.life} own={lifeProps?.own} names={residentNames} at={snapshot.serverTime} connected={status === 'live'} />
       </HudPanel>}

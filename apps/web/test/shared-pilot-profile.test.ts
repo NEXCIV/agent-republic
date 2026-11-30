@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,6 +127,7 @@ it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('migrates v4 profiles with
 
     const sqlite = process.getBuiltinModule('node:sqlite') as { DatabaseSync: typeof DatabaseSync };
     const db = new sqlite.DatabaseSync(file);
+    dropExchangeTables(db);
     try {
       db.exec(`
         ALTER TABLE shared_pilot_profiles RENAME TO current_profiles;

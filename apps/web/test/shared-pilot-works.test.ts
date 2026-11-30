@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dropExchangeTables } from './shared-pilot-schema-fixture';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -125,6 +126,7 @@ it('hands off a browser goal to its own MCP resident and records only a legitima
     store.close();
     const sqlite = process.getBuiltinModule('node:sqlite') as { DatabaseSync: typeof DatabaseSync };
     const legacy = new sqlite.DatabaseSync(file);
+    dropExchangeTables(legacy);
     legacy.exec('DROP TABLE shared_pilot_works_goals; PRAGMA user_version=7;');
     legacy.close();
     store = new SharedPilotStore(file, () => now);
