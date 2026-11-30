@@ -86,6 +86,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const explorerTrigger = useRef<HTMLButtonElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const [staticMode, setStaticMode] = useState(false);
+  const [albumFocus, setAlbumFocus] = useState(0);
   const [scene, setScene] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [overview, setOverview] = useState<DistrictStatus>('idle');
   const [renderAttempt, setRenderAttempt] = useState(0);
@@ -279,6 +280,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const selectedAngler = selection?.kind === 'person' && selection.id === PIER_ANGLER.id;
   const ownResident = snapshot?.ownResidentId ?? null;
   const lifeProps = snapshot?.ownLife ? { own: snapshot.ownLife, at: snapshot.serverTime, connected: status === 'live' } : undefined;
+  const ownPhotoPlan = lifeProps?.own.hobbyMeetups.plans.find(plan =>
+    plan.outing.endsWith('-photo') && (plan.status === 'invited' || plan.status === 'agreed' || plan.status === 'active'));
+  const newestPhotoGift = lifeProps?.own.photoAlbum.received[0];
   const ownCareer = ownResident && snapshot?.life.careers[ownResident];
   const ownProfile = ownResident && snapshot?.profiles.find(profile => profile.residentId === ownResident);
   const ownEngine = ownResident && snapshot?.engines.find(engine => engine.residentId === ownResident);
@@ -349,6 +353,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const resident = snapshot?.residents.find(({ residentId }) => residentId === id);
           const movement = resident?.movement;
           const moving = movement?.status === 'walking';
+          const photoPeer = id === ownResident && ownPhotoPlan && (ownPhotoPlan.from === id ? ownPhotoPlan.to : ownPhotoPlan.from);
+          const photoStatus = photoPeer && ownPhotoPlan?.status === 'agreed' && movement?.status === 'arrived' && ownPhotoPlan.attended[id] === movement.arrivesAt
+            ? '在取景点等' + residentNames[photoPeer] : undefined;
           const activityStart = hobby?.stage === 'active' ? hobby.arrivesAt : hobby?.startsAt;
           const activityEnd = hobby?.stage === 'active' ? hobby.endsAt : hobby?.arrivesAt;
           const progressWindow = hobby ? (activityStart !== undefined && activityEnd !== undefined
@@ -367,7 +374,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               ? ({ starting: '模型 Agent 正在启动', running: '模型 Agent 自主运行中', paused: '模型 Agent 已暂停', finished: '模型 Agent 本轮结束', error: '模型 Agent 运行失败' })[engine.status]
               : engine?.driver === 'EXTERNAL' ? (engine.connected ? '外接 Agent 最近活跃' : '等待 Agent 接入')
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small>
-            <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
+            <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? photoStatus ?? theatreStatus ?? (notice?.stage === 'reading' ? '正在阅读议会公告'
               : notice?.stage === 'travelling' ? '前往议会公告栏'
               : snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
               : storefront ? (storefront.seller === id ? '正在经营' + STALL_LABELS[storefront.site] : '正在' + STALL_LABELS[storefront.site] + '代班')
@@ -386,6 +393,17 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : progressWindow && (moving || hobby?.stage === 'active') && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
             {id === ownResident && lifeProps && <>
+              {photoPeer && ownPhotoPlan?.status === 'invited' && <p className={styles.lifeMeta}>
+                {ownPhotoPlan.replyFrom === id ? '约拍待回应 · ' + residentNames[photoPeer] : '等' + residentNames[photoPeer] + '回复约拍'}
+              </p>}
+              {lifeProps.own.routine.next?.command?.action === 'startHobby' && lifeProps.own.routine.next.command.hobby === 'photo'
+                && <p className={styles.lifeMeta}>{lifeProps.own.routine.next.label} · {lifeProps.own.routine.next.reason}</p>}
+              {newestPhotoGift && <button type="button" className={styles.modelActivity} onClick={event => {
+                if (panel !== 'hobbies') togglePanel('hobbies', event.currentTarget);
+                setAlbumFocus(value => value + 1);
+              }}>
+                {residentNames[newestPhotoGift.author]}送来的明信片{newestPhotoGift.gift?.status === 'offered' ? ' · 待回应' : ''}
+              </button>}
               <ResidentVitals own={lifeProps.own} />
               <ResidentActions {...lifeProps} hasJob={Boolean(career?.jobId)} onCareer={trigger => togglePanel('career', trigger)} />
             </>}
@@ -452,8 +470,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
             routineRules={Boolean(ownEngine && ownEngine.driver === 'RULES' && lifeProps.own.routine.enabled)} />
         </HudPanel>
         <HudPanel id="hobbies" title="兴趣与活动" open={panel === 'hobbies'} onClose={closeExplorer}>
-          <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
-            onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />
+          <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} album={lifeProps.own.photoAlbum} albumFocus={albumFocus}
+            actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
+            onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onResident={id => inspect({ kind: 'resident', id })} />
         </HudPanel>
         <HudPanel id="housing" title="我的住处" open={panel === 'housing'} onClose={closeExplorer}>
           <HousingPanel {...lifeProps} />

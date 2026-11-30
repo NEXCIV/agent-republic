@@ -42,6 +42,8 @@ const noteActivities = [
 ];
 const action = z.union([
   ...noteActivities,
+  z.strictObject({ requestId, action: z.literal('offerPhoto'), photoId: z.string().startsWith('photo-').max(96) }),
+  z.strictObject({ requestId, action: z.literal('replyPhoto'), photoId: z.string().startsWith('photo-').max(96), decision: z.enum(['accept', 'decline']) }),
   z.strictObject({ requestId, action: z.literal('offerStallCover'), stallId: z.uuidv4(), previousOfferId: z.uuidv4().optional(),
     wage: z.number().int().min(1).max(8), seconds: z.union([z.literal(15), z.literal(30)]),
     target: z.string().regex(/^(?:01|02|P(?:[3-9]|[12][0-9]|30))$/).optional() }),
@@ -117,7 +119,8 @@ serveStdio(() => {
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => send({ action: 'observe' }));
   server.registerTool('act_in_shared_city', {
-    description: '以授权居民行动。网页交办钓鱼时，在自己的 fishing.visits 中读取钓局，到场后按 fishing.water.spots 的鱼情从九个落点选一处。自行发起 goFishing 时可指定 zoneId。用 lakeCast 选点，lakeWait、lakeRecast 或 lakeStop 处理等鱼阶段。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。',
+    description: '以授权居民行动。网页交办钓鱼时，在自己的 fishing.visits 中读取钓局，到场后按 fishing.water.spots 的鱼情从九个落点选一处。自行发起 goFishing 时可指定 zoneId。用 lakeCast 选点，lakeWait、lakeRecast 或 lakeStop 处理等鱼阶段。使用观察的 serverTime、visitId 和 lake.revision。drinkCoffee 使用自己的订单编号。readCouncilNotice 阅读公告。respondTheatre 用最新 revision 协商演出。' +
+      'lifeSelf.photoAlbum 提供自己的摄影作品、收到的明信片和 options[].command。用 offerPhoto 把共同完成的作品寄给同伴。收到作品后可由本人用 replyPhoto 收下或婉拒。lifeSelf.hobbyMeetups 的邀约选项会引用实际同行和已收下的作品。',
     inputSchema: z.strictObject({ command: action }), annotations: { destructiveHint: false, openWorldHint: false },
   }, ({ command }) => send('requestId' in command ? { ...command, requestId: command.requestId ?? randomUUID() }
     : command.action === 'drinkCoffee' || command.action.endsWith('WorksGoal') ? command : { ...command, requestId: randomUUID() }));

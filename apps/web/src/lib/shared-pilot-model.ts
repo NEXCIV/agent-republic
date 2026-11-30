@@ -479,6 +479,10 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
       : command.offerId + ':' + command.revision + (command.action === 'replyHobby' ? ':' + command.decision : '');
     choices.push({ id: command.action + ':' + key, label: label + ' · ' + reason, command: { ...command, requestId: randomUUID() } });
   }
+  for (const { command, label, reason } of (observation.lifeSelf.photoAlbum?.options ?? []).slice(0, 12)) {
+    const key = command.action + ':' + command.photoId + (command.action === 'replyPhoto' ? ':' + command.decision : '');
+    choices.push({ id: key, label: label + ' · ' + reason, command: { ...command, requestId: randomUUID() } });
+  }
   const self = observation.viewerResidentId;
   for (const peer of observation.lifeSelf.dialogueActions) {
     const name = observation.profiles.find(p => p.residentId === peer.target)?.name ?? peer.target;
@@ -571,7 +575,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
         recent: observation.lifeSelf.routine.entries.slice(-5), next: observation.lifeSelf.routine.next?.label },
       hobby: { preference: observation.lifeSelf.hobby.preference, socialStyle: observation.lifeSelf.hobby.socialStyle,
         leisureSuggestion: observation.lifeSelf.leisure?.reason, recent: observation.lifeSelf.hobby.records.slice(-4),
-        goals: observation.lifeSelf.hobby.progress, meetups: observation.lifeSelf.hobbyMeetups?.plans.slice(-4), peers: observation.lifeSelf.hobbyMeetups?.memories, guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply } },
+        goals: observation.lifeSelf.hobby.progress, meetups: observation.lifeSelf.hobbyMeetups?.plans.slice(-4), peers: observation.lifeSelf.hobbyMeetups?.memories, guide: observation.lifeSelf.hobby.bond, lastReply: observation.lifeSelf.hobby.lastReply,
+        authoredPhotos: observation.lifeSelf.photoAlbum?.authored.slice(0, 4), receivedPhotos: observation.lifeSelf.photoAlbum?.received.slice(0, 4) } },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
     nearby: observation.nearby,

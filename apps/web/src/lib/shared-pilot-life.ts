@@ -19,6 +19,7 @@ import { activeStalls, breakfastActions, chooseStall, closeStall, findStall, pub
 import { COVER_WAIT_MS, coverAssigned, stallCoverActions, stallCoverView } from './shared-pilot-stall-cover';
 import { isHobbySocialStyle, type HobbySocialStyle } from './shared-pilot-profiles';
 import { OUTINGS } from './shared-pilot-hobby-routes';
+import { applyPhotoAction, photoActions, photoAlbumView } from './shared-pilot-photo-album';
 import { encounterLabel, neighborPair, neighborView, neighborsOf, type Neighborhood } from './shared-pilot-neighbors';
 import { goalView, MAX_RENT_RESERVE, newGoalRecord, recordSharedRun, setLifeGoal, type LifeGoalsLedger } from './shared-pilot-goals';
 
@@ -64,6 +65,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   setLifeGoal,
   ...hobbyActions,
   ...hobbyMeetupActions,
+  ...photoActions,
   ...marketActions,
   ...supplyActions,
   ...housingActions,
@@ -814,6 +816,15 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       }
       break;
     }
+    case 'offerPhoto':
+    case 'replyPhoto': {
+      if (!applyPhotoAction(life.hobbies?.photos, actor, action, at)) {
+        throw new LifeActionError('CONFLICT', '这张作品当前无法赠送或回应，请查看自己的相册。');
+      }
+      const label = action.action === 'offerPhoto' ? '赠送约拍明信片' : action.decision === 'accept' ? '收下约拍明信片' : '婉拒约拍明信片';
+      recordRoutine(residentRoutine(life, actor), at, label, { reason });
+      break;
+    }
     case 'setHobby':
       effects.hobby(action);
       break;
@@ -1250,6 +1261,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const free = Boolean(context.free[actor]);
   const hobby = ownHobby(life.hobbies, actor, at, free);
   const hobbyMeetups = ownMeetups(life, actor, at, context);
+  const photoAlbum = photoAlbumView(life.hobbies?.photos, actor, hobby.preference === 'photo');
   const market = ownMarket(life, actor, at, context);
   const delivery = ownDelivery(life, actor, at, context);
   const housing = ownHousing(life, actor, at, context);
@@ -1268,8 +1280,15 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const dialogue = dialogueView(life.dialogues, actor, nearbyResidents, at);
   const leisureSpot = context.leisurePosition?.(actor);
   const workDue = Math.max(routine.nextWorkAt, life.careers[actor]!.readyAt);
-  const scheduled = nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity,
+  const ordinary = nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity,
     delivery, housing, homeDistance, stall, shopping, storeOpening, nearbyResidents);
+  const photoChoice = free && !hobby.busy && !hobbyMeetups.pending
+    ? photoAlbum.reply ?? (hobby.auto && hobby.socialStyle !== 'solo' ? photoAlbum.offer : undefined)
+    : undefined;
+  const leisure = autonomousInterest(hobby, hobbyMeetups, at, true);
+  const leisureWithPhoto = photoChoice && (!leisure || leisure.command?.action === 'inviteHobby' || leisure.command?.action === 'startHobby') ? photoChoice : leisure;
+  const scheduled = routine.enabled && photoChoice && (!ordinary || ordinary.command?.action === 'inviteHobby' || ordinary.command?.action === 'startHobby')
+    ? photoChoice : ordinary;
   const freeTime = routine.enabled && !scheduled && free && leisureSpot && !hobby.busy && at >= hobby.readyAt
     && !hobbyMeetups.pending && !dialogue.plans.some(plan => plan.status === 'agreed') && routine.energy > REST_THRESHOLD
     ? freeTimeChoices(actor, hobby, routine.energy, hungerAt(routine.hungerClock, at) >= HUNGER_THRESHOLD,
@@ -1285,7 +1304,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
     neighbors: neighborsOf(life.neighborhood, actor, context.peers),
-    goal: goalView(life.goals, actor, housing.lease?.homeId), hobby, hobbyMeetups, leisure: autonomousInterest(hobby, hobbyMeetups, at, true), market, delivery, housing, stall, storefronts, storeOpening, budget: { balance: balanceOf(life, actor) },
+    goal: goalView(life.goals, actor, housing.lease?.homeId), hobby, hobbyMeetups, photoAlbum, leisure: leisureWithPhoto, market, delivery, housing, stall, storefronts, storeOpening, budget: { balance: balanceOf(life, actor) },
     routine: { ...routineView(routine, at), next },
     socialMemories: life.socialMemories?.[actor] ?? [],
     inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),

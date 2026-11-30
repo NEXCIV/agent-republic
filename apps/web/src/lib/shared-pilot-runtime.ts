@@ -245,6 +245,8 @@ export class SharedPilotRuntime {
       case 'inviteHobby':
       case 'replyHobby':
       case 'attendHobby':
+      case 'offerPhoto':
+      case 'replyPhoto':
       case 'startHobby':
         return this.store.lifeAction(token, command);
       case 'resolvePlayerNote':

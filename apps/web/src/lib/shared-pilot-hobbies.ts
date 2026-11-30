@@ -4,6 +4,7 @@ import type { CityPoint } from './cafe-geometry';
 import { positionOnWalk, type CityWalk } from './city-movement';
 import { HOBBY_GUIDE_RUN_START, HOBBY_PHOTO_SPOTS, HOBBY_RUN_METRES, RUN_ROUTES, type RunRoute } from './shared-pilot-hobby-routes';
 import type { HobbySocialStyle } from './shared-pilot-profiles';
+import type { PhotoArchive } from './shared-pilot-photo-album';
 
 const hobby = z.enum(['photo', 'run']);
 const photoSite = z.enum(['plaza', 'cafe', 'pier']);
@@ -26,6 +27,7 @@ type HobbyActivity = {
   stage: 'inviting' | 'travelling' | 'active';
   arrivesAt?: number; endsAt?: number; npc?: 'guide'; npcApproach?: Omit<CityWalk, 'requestId'>;
   point: CityPoint; facing?: CityPoint; runPoints?: CityPoint[]; runMetres?: number; site?: PhotoSite; route?: RunRoute; peer?: Resident;
+  meetupId?: string;
 };
 type Reply = { decision: 'accepted' | 'declined'; detail: string; at: number };
 type Bond = { meetings: number; familiarity: number; lastSharedAt?: number };
@@ -48,7 +50,7 @@ type HobbyProfile = {
   records: HobbyRecord[]; bond: Bond; lastReply?: Reply;
 };
 type HobbyEvent = { id: string; residentId: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string };
-export type HobbyState = { profiles: Partial<Record<Resident, HobbyProfile>>; events: HobbyEvent[] };
+export type HobbyState = { profiles: Partial<Record<Resident, HobbyProfile>>; events: HobbyEvent[]; photos?: PhotoArchive };
 function progressOf(profile: HobbyProfile): Progress {
   if (profile.progress) return profile.progress;
   const progress: Progress = { photos: 0, runs: 0, metres: 0, sites: [], routes: [] };
@@ -122,9 +124,9 @@ export function makeHobbyActivity(residentId: Resident, action: Start, at: numbe
   };
 }
 
-export function beginTogether(state: HobbyState, activity: HobbyActivity, peer: Resident, at: number) {
+export function beginTogether(state: HobbyState, activity: HobbyActivity, peer: Resident, at: number, meetupId: string) {
   const profile = state.profiles[activity.residentId] ??= emptyProfile();
-  profile.activity = { ...activity, peer, stage: 'active', arrivesAt: at, endsAt: at + hobbyDuration(activity) };
+  profile.activity = { ...activity, peer, meetupId, stage: 'active', arrivesAt: at, endsAt: at + hobbyDuration(activity) };
   return profile.activity.endsAt!;
 }
 
@@ -150,6 +152,11 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
         metres: runMetres, durationMs: hobbyDuration(activity) };
       profile.progress ??= progressOf(profile);
       countRecord(profile.progress, record);
+      if (hobby === 'photo' && site) {
+        const photoId = 'photo-' + id;
+        (state.photos ??= {})[photoId] ??= { id: photoId, recordId: id, author: resident, site, completedAt,
+          peer: activity.peer, meetupId: activity.meetupId, npc };
+      }
       onComplete?.(resident, record);
       profile.records = [...profile.records, record].slice(-16);
       profile.readyAt = completedAt + COOLDOWN_MS;

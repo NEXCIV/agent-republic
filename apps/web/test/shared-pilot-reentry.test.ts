@@ -109,6 +109,10 @@ sqliteTest('two new residents independently choose a first photo site and runnin
     t.advanceTo(Math.max(photo.endsAt, run.endsAt));
     t.restart();
     expect((await own(photographer.cookie)).progress).toMatchObject({ sites: ['pier'], photos: 1, runs: 0 });
+    const solo = (await t.get(photographer.cookie)).ownLife.photoAlbum;
+    expect(solo.authored).toEqual([expect.objectContaining({ author: '01', site: 'pier', completedAt: photo.endsAt })]);
+    expect(solo.authored[0]).not.toHaveProperty('peer');
+    expect(solo.options).toEqual([]);
     expect((await own(runner.cookie)).progress).toMatchObject({ routes: ['plaza'], runs: 1, photos: 0 });
     expect((await own(runner.cookie)).records[0].metres).toBeGreaterThan(0);
   } finally { t.close(); }
@@ -132,6 +136,21 @@ sqliteTest('two independently ticking residents discover a peer, invite, accept,
     expect(status, JSON.stringify(first.hobbyMeetups.plans)).toBe('completed');
     expect(first.hobby.records.map((r: { peer?: string }) => r.peer)).toContain('02');
     expect((await t.get(b.cookie)).ownLife.hobbyMeetups.memories['01'].completed).toBe(1);
+    const original = first.hobbyMeetups.plans[0];
+    let invitationReason: string | undefined;
+    for (let step = 0; step < 90 && !invitationReason; step++) {
+      t.advanceTo(time);
+      t.tick();
+      const view = (await t.get(a.cookie)).ownLife;
+      const second = view.hobbyMeetups.plans.at(-1);
+      if (second?.id !== original.id) invitationReason = second?.invitationReason;
+      time += 6_000;
+    }
+    const album = (await t.get(a.cookie)).ownLife.photoAlbum;
+    expect(album.received).toContainEqual(expect.objectContaining({
+      author: '02', meetupId: original.id, gift: expect.objectContaining({ status: 'accepted' }),
+    }));
+    expect(invitationReason).toContain('收到了对方的明信片');
   } finally { t.close(); }
 });
 
@@ -1555,6 +1574,7 @@ for (const variant of [
     const own = async (cookie: string) => (await t.get(cookie)).ownLife;
     const plans = async (cookie: string): Promise<InvitationView> => (await own(cookie)).hobbyMeetups;
     await send(b.cookie, { action: 'setHobby', hobby: variant.hobby, auto: false });
+    const observer = variant.hobby === 'photo' ? await t.claim('路过的居民', 'citizen') : undefined;
     const key = (await (await t.change({ action: 'issue' }, b.cookie)).json()).key;
     const arrival = await t.agent(key, { action: 'moveTo', requestId: randomUUID(), destination: { place: 'plaza' } });
     expect(arrival.ok).toBe(true);
@@ -1599,6 +1619,7 @@ for (const variant of [
       expect(agreed.status).toBe('agreed');
       expect((await own(a.cookie)).hobby.records).toHaveLength(0);
       const attend = { action: 'attendHobby', revision: agreed.revision, offerId };
+      if (variant.hobby === 'photo') expect((await own(a.cookie)).photoAlbum.authored).toEqual([]);
       await send(a.cookie, attend);
       if (!shift) await send(b.cookie, attend);
       const view = await t.get(a.cookie);
@@ -1623,11 +1644,47 @@ for (const variant of [
         expect((await own(a.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '02' });
         expect((await own(b.cookie)).hobby.records[0]).toMatchObject({ hobby: variant.hobby, peer: '01' });
       }
+      if (variant.hobby === 'photo') {
+        const album = (await own(a.cookie)).photoAlbum;
+        if (shift) {
+          expect(album.authored).toEqual([]);
+          expect((await own(b.cookie)).photoAlbum.received).toEqual([]);
+        } else {
+          const [photo] = album.authored;
+          expect(photo).toMatchObject({ author: '01', peer: '02', meetupId: offerId, site: 'plaza', completedAt: after.plans[0]!.closedAt });
+          expect((await own(b.cookie)).photoAlbum.authored[0]).toMatchObject({ author: '02', peer: '01', meetupId: offerId });
+          const sendPhoto = { action: 'offerPhoto', photoId: photo.id, requestId: randomUUID() };
+          const reply = { action: 'replyPhoto', photoId: photo.id, decision: 'accept', requestId: randomUUID() };
+          expect((await t.change(sendPhoto)).status).toBe(401);
+          expect((await t.change(sendPhoto, observer!.cookie)).status).toBe(409);
+          expect((await t.change({ ...sendPhoto, target: observer!.profile.residentId }, a.cookie)).status).toBe(400);
+          const [receipt, retry] = await Promise.all([send(a.cookie, sendPhoto), send(a.cookie, sendPhoto)]);
+          expect(retry).toEqual(receipt);
+          expect((await t.change({ ...sendPhoto, requestId: randomUUID() }, a.cookie)).status).toBe(409);
+          expect((await t.change(reply, a.cookie)).status).toBe(409);
+          expect((await t.change(reply, observer!.cookie)).status).toBe(409);
+          expect(JSON.stringify(await t.get(observer!.cookie))).not.toContain(photo.id);
+          expect(JSON.stringify(await t.get())).not.toContain(photo.id);
+          expect((await own(b.cookie)).photoAlbum.received[0]).toMatchObject({ id: photo.id, gift: { status: 'offered' } });
+          const peerObservation = await (await t.agent(key)).json();
+          expect(model.modelChoices(peerObservation).some(choice => choice.command?.action === 'replyPhoto')).toBe(true);
+          expect((await t.agent(key, reply)).ok).toBe(true);
+          expect((await t.agent(key, reply)).ok).toBe(true);
+          expect((await t.agent(key, { ...reply, requestId: randomUUID(), decision: 'decline' })).status).toBe(409);
+          t.restart();
+          expect((await own(b.cookie)).photoAlbum.received).toEqual([expect.objectContaining({ id: photo.id, gift: expect.objectContaining({ status: 'accepted' }) })]);
+          await send(b.cookie, { action: 'offerPhoto', photoId: (await own(b.cookie)).photoAlbum.authored[0].id });
+          const otherPhoto = (await own(a.cookie)).photoAlbum.received[0];
+          await send(a.cookie, { action: 'replyPhoto', photoId: otherPhoto.id, decision: 'decline' });
+          expect((await own(a.cookie)).photoAlbum.received).toEqual([]);
+        }
+      }
       t.advanceTo(after.plans[0]!.closedAt! + 61_000);
       await send(b.cookie, { action: 'inviteHobby', target: '01', outing: variant.outing });
       const again = (await plans(a.cookie)).options.find(o => o.preferred)!;
       expect(again.command).toMatchObject({ decision: shift ? 'later' : 'accept' });
       expect(again.reason).toContain(shift ? '未到' : '完成过');
+      if (!shift && variant.hobby === 'photo') expect(again.reason).toContain('中央广场地标');
     }
   } finally { t.close(); }
 });

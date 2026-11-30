@@ -4,6 +4,7 @@ import { beginTogether, makeHobbyActivity, placeOf, type HobbyDestination, type 
 import { REST_MS } from './shared-pilot-routine';
 import type { CityPoint } from './cafe-geometry';
 import { HOBBY_PHOTO_SPOTS, OUTINGS, RUN_ROUTES, type Outing } from './shared-pilot-hobby-routes';
+import { meetupPhotoMemories } from './shared-pilot-photo-album';
 
 const outings = Object.keys(OUTINGS) as [Outing, ...Outing[]];
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
@@ -46,13 +47,21 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
   affinity: (who: Resident) => number = () => 0) {
   const plans = (state?.plans ?? []).filter(p => participants(p).includes(actor));
   const memories = state?.memories[actor] ?? {};
+  const photoMemories = meetupPhotoMemories(hobbies?.photos, actor);
+  const remembersPhoto = (peer: Resident) => memories[peer]?.lastOutcome === 'missedByPeer' ? undefined : photoMemories.get(peer);
+  const whyFor = (peer: Resident, outing: Outing) => {
+    const entry = OUTINGS[outing].hobby === 'photo' && remembersPhoto(peer);
+    if (!entry) return reason(memories[peer]);
+    const place = HOBBY_PHOTO_SPOTS[entry.photo.site].label;
+    return '之前一起完成过' + place + '取景' + (entry.received ? '，还收到了对方的明信片' : '');
+  };
   const preference = hobbies?.profiles[actor]?.preference;
   const options: { command: Intent; label: string; reason: string; preferred: boolean }[] = [];
   const add = (command: Intent, label: string, why: string, preferred = false) => options.push({ command, label, reason: why, preferred });
   const pending = plans.find(open);
   if (pending) {
     const peer = actor === pending.from ? pending.to : pending.from;
-    const why = reason(memories[peer]);
+    const why = whyFor(peer, pending.outing);
     const ticket = { offerId: pending.id, revision: pending.revision };
     if (pending.status === 'invited' && pending.replyFrom === actor) {
       const stillInterested = preference === OUTINGS[pending.outing].hobby;
@@ -67,7 +76,8 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
       add({ action: 'attendHobby', ...ticket }, '出发赴约', OUTINGS[pending.outing].label, true);
     }
   } else if (preference && free && now >= (hobbies?.profiles[actor]?.readyAt ?? 0)) {
-    const score = (id: Resident) => (memories[id]?.completed ?? 0) - 2 * (memories[id]?.missedByPeer ?? 0);
+    const score = (id: Resident) => (memories[id]?.completed ?? 0) - 2 * (memories[id]?.missedByPeer ?? 0)
+      + (preference === 'photo' && remembersPhoto(id)?.received ? 0.5 : 0);
     const candidates = peers.filter(peer => actor !== peer && state?.met[key(actor,peer)] && hobbies?.profiles[peer]?.preference === preference
       && !state.plans.some(p => open(p) && participants(p).includes(peer))
       && !plans.some(p => participants(p).includes(peer) && (p.closedAt ?? 0) + 60_000 > now))
@@ -84,7 +94,7 @@ export function meetupView(state: MeetupState | undefined, hobbies: HobbyState |
       const places = [...possiblePlaces].sort((a,b) =>
         Number(OUTINGS[a].label === recent?.label) - Number(OUTINGS[b].label === recent?.label) || approach(a) - approach(b));
       for (const outing of places) {
-        const why = [reason(memories[peer])];
+        const why = [whyFor(peer, outing)];
         const familiarity = affinity(peer);
         if (familiarity) why.push(familiarity === 2 ? '对方以前帮我代班' : '以前聊过天');
         if (availableAt(peer) > now) why.push('对方已有安排，可协商时间');
@@ -169,7 +179,7 @@ export function advanceMeetups(state: MeetupState, hobbies: HobbyState, now: num
       }
       if (times.every((time): time is number => time !== undefined && time <= p.deadline) && both.every(who => !hobbies.profiles[who]?.activity)) {
         const start = Math.max(...times);
-        for (const who of both) p.endsAt = beginTogether(hobbies, activityFor(p,who), who === p.from ? p.to : p.from, start);
+        for (const who of both) p.endsAt = beginTogether(hobbies, activityFor(p,who), who === p.from ? p.to : p.from, start, p.id);
         p.status = 'active';
         changed = true;
       }

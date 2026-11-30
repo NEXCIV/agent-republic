@@ -1,14 +1,17 @@
 'use client';
 
 import Image from 'next/image';
+import type { SharedPilotResidentId } from '@agent-republic/domain';
 import type { MeetupView } from '../../../lib/shared-pilot-hobby-meetups';
-import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
-import { useRef, useState } from 'react';
+import { HOBBY_PHOTO_SPOTS, OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
+import type { PhotoAlbumView } from '../../../lib/shared-pilot-photo-album';
+import { useEffect, useRef, useState } from 'react';
 import type { HobbyCommand, OwnHobbyView } from '../../../lib/shared-pilot-hobbies';
 import { HOBBY_SOCIAL_STYLES, type HobbySocialStyle } from '../../../lib/shared-pilot-profiles';
 import styles from './shared.module.css';
 
 type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'] | MeetupView['options'][number]['command']
+  | PhotoAlbumView['options'][number]['command']
   | { action: 'setSocialStyle'; socialStyle: HobbySocialStyle };
 type HobbyKind = NonNullable<OwnHobbyView['preference']>;
 
@@ -25,10 +28,21 @@ function runSummary(metres?: number, durationMs?: number) {
 }
 
 const planStatus = { invited: '等待回应', agreed: '已约定', active: '正在同行', completed: '共同完成', declined: '已婉拒', missed: '已错过' };
-export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFollow }: {
-  hobby: OwnHobbyView; meetups: MeetupView; names: Record<string,string>; actor: string; at: number; connected: boolean; onFollow?: () => void;
+export function HobbyPanel({ hobby, meetups, album, albumFocus, names, actor, at, connected, onFollow, onResident }: {
+  hobby: OwnHobbyView; meetups: MeetupView; names: Record<string,string>; actor: SharedPilotResidentId; at: number; connected: boolean; onFollow?: () => void;
+  album: PhotoAlbumView; albumFocus: number; onResident: (id: SharedPilotResidentId) => void;
 }) {
   const [selected, setSelected] = useState('');
+  const [showAllPhotos, setShowAllPhotos] = useState(false);
+  const albumSection = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!albumFocus) return;
+    const frame = window.requestAnimationFrame(() => albumSection.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [albumFocus]);
+  const photos = [...album.received, ...album.authored];
+  const archivedIds = new Set(album.authored.map(photo => photo.recordId));
+  const earlierRecords = hobby.records.filter(record => !archivedIds.has(record.id)).reverse();
   const invites = meetups.options.flatMap(option => option.command.action === 'inviteHobby' ? [{ ...option, command: option.command,
     key: option.command.target + '/' + option.command.outing }] : []);
   const invitation = invites.find(item => item.key === selected) ?? invites[0];
@@ -68,7 +82,9 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
       }
       retry.current = null;
       setLastAcceptedAt(result.acceptedAt);
-      setMessage({ text: command.action === 'setSocialStyle' ? '生活偏好已保存。' : command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
+      setMessage({ text: command.action === 'offerPhoto' ? '已送出作品，等待同伴回应。' :
+        command.action === 'replyPhoto' ? (command.decision === 'accept' ? '作品已收入相册。' : '已婉拒这份作品。') :
+        command.action === 'setSocialStyle' ? '生活偏好已保存。' : command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
         ? '已发出邀请。' : command.action === 'replyHobby' ? '已记录回应。' : '已安排活动。' });
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : '连接中断，请重试。', error: true });
@@ -96,6 +112,7 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
       自主安排 <span>{hobby.auto ? '已开启' : '已关闭'}</span>
     </button>}
     {message && <p className={message.error ? styles.cafeError : styles.lifeMeta} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {album.received.length > 0 && <a href="#resident-photo-album" className={styles.lifeMeta}>查看同伴送来的摄影作品</a>}
     {preference && <p className={styles.lifeMeta}>{preference === 'photo'
       ? '摄影足迹 · ' + hobby.progress.sites.length + '/3 个地点 · 已收集 ' + hobby.progress.photos + ' 张明信片'
       : '跑步足迹 · ' + hobby.progress.routes.length + '/2 条路线 · 累计 ' + Math.round(hobby.progress.metres) + ' 米'}</p>}
@@ -109,11 +126,14 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
       {!invitation && !meetups.plans.length && <small>在城里遇见兴趣相同、能接邀约的居民后，可以约对方同行。</small>}
       {meetups.plans.slice(-3).reverse().map(plan => {
         const peer = plan.from === actor ? plan.to : plan.from;
+        const waitingHere = plan.status === 'agreed' && plan.attended[actor] !== undefined && plan.attended[peer] === undefined;
         return <div key={plan.id} className={styles.hobbyPlan}>
           <strong>{names[peer]} · {OUTINGS[plan.outing].label}</strong>
           <span>{plan.status === 'missed' && plan.agreedAt === undefined ? '到期未回应' : planStatus[plan.status]}{plan.rescheduledBy && ' · 已改约'}</span>
           <small>{recordTime.format(plan.scheduledAt)}{plan.status === 'invited' ? ' · 等待' + (plan.replyFrom === actor ? '你' : names[peer]) + '回应' : ''}</small>
           <small>{names[plan.from]}发起{plan.rescheduledBy && ' · ' + names[plan.rescheduledBy] + '提出改约'}</small>
+          {waitingHere && <small>已到集合点，等待{names[peer]}</small>}
+          {onFollow && plan.status === 'agreed' && plan.trips[actor] && <button type="button" onClick={onFollow}>跟看赴约</button>}
           {plan.status === 'missed' && plan.agreedAt !== undefined && <small>未到场 · {[plan.from,plan.to]
             .filter(id => plan.attended[id] === undefined).map(id => names[id]).join('、') || '双方未同时在场'}</small>}
           {plan.rescheduleReason && <small>改约原因 · {plan.rescheduleReason}</small>}
@@ -148,10 +168,41 @@ export function HobbyPanel({ hobby, meetups, names, actor, at, connected, onFoll
       {lastReply.detail && <p>{lastReply.detail}</p>}
     </div>}
     {bond.meetings > 0 && <p className={styles.hobbyBond}>与{companion}同行 {bond.meetings} 次 · 熟悉度 {bond.familiarity}</p>}
-    {hobby.records.length > 0 && <div className={styles.hobbyArchive}>
+    {photos.length > 0 && <section ref={albumSection} id="resident-photo-album" tabIndex={-1} className={styles.hobbyArchive} aria-label="摄影相册">
+      <h4>摄影相册</h4>
+      <ol>
+        {(showAllPhotos ? photos : photos.slice(0, 6)).map(photo => {
+          const mine = photo.author === actor;
+          const peer = mine ? photo.peer : photo.author;
+          const site = HOBBY_PHOTO_SPOTS[photo.site].label;
+          const status = photo.gift?.status;
+          const options = album.options.filter(option => option.command.photoId === photo.id);
+          const reunion = (mine || status === 'accepted') && invites.find(option => option.command.target === peer && OUTINGS[option.command.outing].hobby === 'photo');
+          return <li key={photo.id}>
+            <strong>{site}</strong>
+            <small>作者 {names[photo.author]}{photo.peer ? ' · 同行 ' + names[photo.peer] : photo.npc ? ' · 与阿榆同行' : ' · 独自取景'}</small>
+            <time dateTime={new Date(photo.completedAt).toISOString()}>{recordTime.format(photo.completedAt)}</time>
+            {status && <small>{mine
+              ? (status === 'offered' ? '等待同伴回应' : status === 'accepted' ? '同伴已收下' : '同伴婉拒了赠送')
+              : (status === 'offered' ? '同伴送来的作品 · 待回应' : '已收下的作品')}</small>}
+            <details className={styles.postcard}><summary>查看{site}明信片</summary>
+              <Image unoptimized width={640} height={360} src={'/nexciv-walk/postcards/' + photo.site + '.webp'} alt={site + '的城市场景'} />
+            </details>
+            {options.map(option => <button key={option.label} type="button" disabled={locked} onClick={() => void submit(option.command)}>
+              {option.command.action === 'offerPhoto' ? '赠给' + names[photo.peer!] : option.label}
+            </button>)}
+            {peer && reunion && <button type="button" title={reunion.reason} disabled={locked}
+              onClick={() => void submit(reunion.command)}>再约{names[peer]} · {OUTINGS[reunion.command.outing].label}</button>}
+            {peer && <button type="button" onClick={() => onResident(peer)}>查看{names[peer]}</button>}
+          </li>;
+        })}
+      </ol>
+      {photos.length > 6 && <button type="button" onClick={() => setShowAllPhotos(!showAllPhotos)}>{showAllPhotos ? '收起早期作品' : '查看全部作品'}</button>}
+    </section>}
+    {earlierRecords.length > 0 && <div className={styles.hobbyArchive}>
       <h4>活动成果</h4>
       <ol>
-        {[...hobby.records].sort((first, second) => second.completedAt - first.completedAt).map(record => <li key={record.id}>
+        {earlierRecords.map(record => <li key={record.id}>
           <strong>{record.label}</strong>
           <small>{[
             record.hobby === 'photo' ? '取景纪念卡' : runSummary(record.metres, record.durationMs) || '跑步记录',
