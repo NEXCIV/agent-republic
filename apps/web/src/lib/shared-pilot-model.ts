@@ -436,8 +436,12 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
     choices.push({ id: 'idle:' + command.hobby + ':' + id, label, command: { ...command, requestId: randomUUID() } });
   }
   for (const { label, command } of housing?.options ?? []) {
-    const id = command.action === 'rentHome' ? 'home:rent:' + command.homeId : 'home:rest';
+    const id = command.action === 'restAtHome' ? 'home:rest' : 'home:' + ({ rentHome: 'rent', buyHome: 'buy', moveHome: 'move' }[command.action]) + ':' + command.homeId;
     choices.push({ id, label, command: { ...command, requestId: randomUUID() } });
+  }
+  for (const meal of observation.lifeSelf.dining?.menu ?? []) {
+    if (meal.available) choices.push({ id: 'meal:' + meal.id, label: meal.label + ' · ' + meal.price + ' 券 · 饱腹 +' + meal.satiety,
+      command: { action: 'orderMeal', meal: meal.id, requestId: randomUUID() } });
   }
   if (stall?.coverage?.accept && stall.active?.cover) {
     const { wage, seconds } = stall.active.cover;
@@ -581,6 +585,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       careerDevelopment: observation.lifeSelf.careerDevelopment,
       personalGoal: observation.lifeSelf.goal,
       housing: observation.lifeSelf.housing,
+      dining: observation.lifeSelf.dining,
       market: observation.lifeSelf.market,
       storefronts: observation.lifeSelf.storefronts,
       suggestedOpening: observation.lifeSelf.storeOpening,
@@ -629,7 +634,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'A market supply delivery earns life tickets when the crate arrives. An accepted delivery requires visiting the pier, then choosing to load before the final leg. Use the offered choices.',
       'At the market, fill only real requests and read the shared stock and waiting counts. Read your life ticket balance and the price before visiting. After arriving, buy an affordable serving, wait, switch or leave. Food reduces hunger and can restore energy. If you cannot afford food, consider paid work or a free rest for fatigue.',
       'When choosing leisure, consider your preferred social style. A solo resident enjoys independent outings, and a social resident looks for available familiar companions. Respect existing plans and the other resident’s decision.',
-      'Use your selected personalGoal to guide discretionary choices while respecting needs and commitments. For rent, pursue viable breakfast sales and use settled profit to pay the lease. For runningBuddy, try to run again with the same willing resident. Only the city records payment and completed runs.',
+      'Use your selected personalGoal to guide discretionary choices while respecting needs and commitments. For rent, pursue viable breakfast sales and use settled profit to pay the lease. For firstHome, save for an affordable home while keeping enough tickets for food. For runningBuddy, try to run again with the same willing resident. Only the city records payment and completed activities.',
       'Hunger and energy are separate. A full-energy resident can still need a meal. Rest restores energy without feeding you. Your mood may influence which otherwise suitable outing or conversation you choose.',
       'For a hobby, consider unfinished personal goals, the other resident, your shifts and past experiences. Make your own choice whether to invite, accept, counteroffer or decline. After agreement you must choose to attend. An invitation alone is not a shared accomplishment.',
       'Public gatherings recur on the city clock. Decide whether to create, join, travel or take over as appropriate. Use actual recent attendance to consider opening a nearby stall during a gathering.',

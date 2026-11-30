@@ -230,6 +230,7 @@ function workDestination(job: JobId, actor: SharedPilotResidentId) {
 
 function homeArrivalPoint(home: HomeId, actor: SharedPilotResidentId): CityPoint {
   const offset = SHARED_SIMULATION_RESIDENT_IDS.indexOf(actor) * .95;
+  if (home === 'skyline') return [95, .17, 38 + offset * .35];
   return home === 'garden' ? residentialArrivalPoint(offset) : [48 - offset, .19, -165.3];
 }
 
@@ -1674,13 +1675,15 @@ export class SharedPilotStore {
       const context = this.lifeContext(at, social, survey);
       const moveToCafe = (resident: SharedPilotResidentId, label: string, side = resident === '01' ? '01' : '02', group = 0) => {
         const [x, , z] = meetingPoint(side === '01' ? '01' : '02', group);
-        return this.beginMove(resident, randomUUID(), 'cafe', at, { x, z }, label);
+        const tripId = randomUUID();
+        return { tripId, arrivesAt: this.beginMove(resident, tripId, 'cafe', at, { x, z }, label) };
       };
       try {
         const life = social.life ??= emptyLife();
         const input = request.action === 'workShift' ? this.workplaceInput(actor, at, life, social, survey) : undefined;
         const receipt = performLife(life, actor, request, at, context, {
           newId: randomUUID,
+          mealTrip: label => moveToCafe(actor, label),
           stallTrip: (side, site) => {
             const [x, , z] = STALL_POINTS[site][side];
             const tripId = randomUUID();
@@ -1739,10 +1742,10 @@ export class SharedPilotStore {
             if (!checkId) throw new SharedPilotError('BUSY', '两个巡查点都已有人。');
             this.requestInspection(credential, { action: 'inspectWorks', requestId: randomUUID(), checkId }, profileResidents);
           },
-          meet: (peer, group) => Math.max(
-            moveToCafe(actor, '赴咖啡街见面', actor < peer ? '01' : '02', group),
-            moveToCafe(peer, '赴咖啡街见面', actor < peer ? '02' : '01', group),
-          ) + 6000,
+          meet: (peer, group, label) => ({
+            guest: moveToCafe(actor, label, actor < peer ? '01' : '02', group),
+            host: moveToCafe(peer, label, actor < peer ? '02' : '01', group),
+          }),
         }, input, ruleReason);
         this.saveSocial(social);
         this.settle(at);

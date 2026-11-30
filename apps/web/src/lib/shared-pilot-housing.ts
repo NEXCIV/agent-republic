@@ -2,59 +2,69 @@ import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } 
 import { z } from 'zod';
 
 export const HOMES = {
-  garden: { label: '东区花园住宅', rent: 3 },
-  north: { label: '北岸公寓', rent: 5 },
+  garden: { label: '东区花园住宅', tier: '花园单间', rent: 3, price: 36, recovery: 65 },
+  north: { label: '北岸公寓', tier: '舒适一居', rent: 5, price: 72, recovery: 78 },
+  skyline: { label: '东区景观公馆', tier: '景观套房', rent: 9, price: 144, recovery: 90 },
 } as const;
-const homeId = z.enum(['garden', 'north']);
+const homeId = z.enum(['garden', 'north', 'skyline']);
 export type HomeId = z.infer<typeof homeId>;
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const housingActions = [
   z.object({ action: z.literal('rentHome'), homeId, requestId }).strict(),
+  z.object({ action: z.literal('buyHome'), homeId, requestId }).strict(),
+  z.object({ action: z.literal('moveHome'), homeId, requestId }).strict(),
   z.object({ action: z.literal('restAtHome'), requestId }).strict(),
 ] as const;
-type RentalCommand = { action: 'rentHome'; homeId: HomeId };
+type HousingCommand = { action: 'rentHome' | 'buyHome' | 'moveHome'; homeId: HomeId } | { action: 'restAtHome' };
 export const RENT_PERIOD_MS = 360_000;
 export const RENEW_EARLY_MS = 60_000;
 export const HOME_REST_MS = 12_000;
-export const HOME_REST_ENERGY = 65;
 export type Lease = { homeId: HomeId; rentedAt: number; paidThrough: number };
 type HomeRest = { homeId: HomeId; tripId: string; arrivesAt: number; endsAt: number };
-export type HousingState = { lease?: Lease; rest?: HomeRest };
+export type HousingState = { lease?: Lease; rest?: HomeRest; owned?: HomeId[]; occupiedOwned?: HomeId };
 export type HousingLedger = Partial<Record<Resident, HousingState>>;
+
+export function residenceAt(state: HousingState | undefined, at: number) {
+  return state?.occupiedOwned ?? (state?.lease && state.lease.paidThrough > at ? state.lease.homeId : undefined);
+}
 
 export function housingView(state: HousingState | undefined, at: number, balance: number, energy: number,
   free: boolean, commute: (home: HomeId) => number | undefined, reservedRent = 0) {
   const lease = state?.lease && state.lease.paidThrough > at ? state.lease : undefined;
   const rest = state?.rest && state.rest.endsAt > at ? state.rest : undefined;
+  const residence = residenceAt(state, at);
+  const options: { label: string; command: HousingCommand }[] = [];
   const homes = homeId.options.map(id => {
-    const { label, rent } = HOMES[id];
-    const current = lease?.homeId === id;
-    const reason = !free ? '请先完成当前安排。' : Math.max(balance, reservedRent) < rent ? '生活券不足。'
-      : current && lease.paidThrough - at > RENEW_EARLY_MS ? '租期最后一分钟可以续租。' : undefined;
-    return { id, label, rent, current, commuteSeconds: commute(id), reason };
+    const { label, rent, price } = HOMES[id];
+    const current = residence === id;
+    const owned = state?.owned?.includes(id) ?? false;
+    const reason = !free ? '请先完成当前安排。' : owned ? '已购入' : Math.max(balance, reservedRent) < rent ? '生活券不足。'
+      : current && lease && lease.paidThrough - at > RENEW_EARLY_MS ? '租期最后一分钟可以续租。' : undefined;
+    if (!reason) options.push({ label: (current ? '续租' : residence ? '搬到' : '入住') + label, command: { action: 'rentHome', homeId: id } });
+    if (free && !owned && balance >= price) options.push({ label: '全款买入' + label + ' · ' + price + ' 券', command: { action: 'buyHome', homeId: id } });
+    if (free && owned && !current) options.push({ label: '搬回' + label, command: { action: 'moveHome', homeId: id } });
+    return { id, ...HOMES[id], owned, current, commuteSeconds: commute(id), reason };
   });
-  const options: { label: string; command: RentalCommand | { action: 'restAtHome' } }[] = homes.filter(home => !home.reason).map(home => ({
-    label: (home.current ? '续租' : lease ? '搬到' : '入住') + home.label, command: { action: 'rentHome', homeId: home.id },
-  }));
-  if (lease && free && energy < 100 && lease.paidThrough - at >= HOME_REST_MS) {
+  if (residence && free && energy < 100 && (!lease || lease.paidThrough - at >= HOME_REST_MS)) {
     options.push({ label: '回家休息', command: { action: 'restAtHome' } });
   }
-  return { lease, rest, homes, options };
+  return { lease, residence, rest, homes, options };
 }
 
 export function chooseLeaseRenewal(view: ReturnType<typeof housingView>, balance: number, at: number) {
   if (!view.lease || view.lease.paidThrough - at > RENEW_EARLY_MS) return;
   const current = view.homes.find(home => home.current)!;
-  const other = view.homes.find(home => !home.current)!;
   const canPay = (home: typeof current) => !home.reason && balance >= home.rent + 4;
-  const routeSaving = (current.commuteSeconds ?? 0) - (other.commuteSeconds ?? 0);
-  const savings = routeSaving - (other.rent - current.rent) * 4;
-  if (canPay(other) && savings >= 15) {
+  const commuteAndRent = (home: typeof current) => (home.commuteSeconds ?? 0) + home.rent * 4;
+  const other = view.homes.filter(home => !home.current && canPay(home))
+    .sort((a, b) => commuteAndRent(a) - commuteAndRent(b))[0];
+  if (other && commuteAndRent(current) - commuteAndRent(other) >= 15) {
+    const routeSaving = (current.commuteSeconds ?? 0) - (other.commuteSeconds ?? 0);
     return { label: '搬到' + other.label, reason: routeSaving > 0 ? '新住处单程通勤少约 ' + routeSaving + ' 秒' : '新住处租金更低',
       command: { action: 'rentHome' as const, homeId: other.id } };
   }
   if (canPay(current)) return { label: '续租' + current.label, reason: '目前的租金和通勤更合适',
     command: { action: 'rentHome' as const, homeId: current.id } };
-  if (canPay(other)) return { label: '搬到' + other.label, reason: '这一处租金在预算内',
+  if (other) return { label: '搬到' + other.label, reason: '这一处租金在预算内',
     command: { action: 'rentHome' as const, homeId: other.id } };
 }

@@ -250,6 +250,9 @@ export class SharedPilotRuntime {
       case 'visitStall':
       case 'buyStall':
       case 'rentHome':
+      case 'buyHome':
+      case 'moveHome':
+      case 'orderMeal':
       case 'restAtHome':
       case 'acceptSupplyDelivery':
       case 'loadSupplyDelivery':

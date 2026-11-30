@@ -5,12 +5,13 @@ import { HOMES, type HomeId } from './shared-pilot-housing';
 export const LIFE_GOALS = {
   none: '暂不设目标',
   rent: '靠经营付房租',
+  firstHome: '攒钱买第一套房',
   runningBuddy: '找到固定跑友',
 } as const;
 export const RUNS_WITH_BUDDY = 2;
 export const MAX_RENT_RESERVE = Math.max(...Object.values(HOMES).map(home => home.rent));
 
-const goalSchema = z.enum(['none', 'rent', 'runningBuddy']);
+const goalSchema = z.enum(['none', 'rent', 'runningBuddy', 'firstHome']);
 export type LifeGoal = z.infer<typeof goalSchema>;
 export const setLifeGoal = z.object({
   action: z.literal('setLifeGoal'), requestId: sharedPilotMoveRequestSchema.shape.requestId, goal: goalSchema,

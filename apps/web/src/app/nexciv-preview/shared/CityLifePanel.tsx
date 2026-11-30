@@ -8,6 +8,7 @@ import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_COST, STALL_LABELS, STALL_SI
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
 import { HOMES, RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
+import { MEALS, socialMeal } from '../../../lib/shared-pilot-dining';
 import { LIFE_GOALS, RUNS_WITH_BUDDY, type LifeGoal } from '../../../lib/shared-pilot-goals';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
 import { MARKET_ITEMS, type MarketFood } from '../../../lib/shared-pilot-workplaces';
@@ -113,8 +114,8 @@ export function ResidentVitals({ own }: { own: OwnLifeView }) {
   return <div className={styles.vitals} role="group" aria-label="居民状态">
     <div data-vital="energy"><span>精力</span><strong>{energy}<span> / 100</span></strong>
       <meter aria-label="精力" min={0} max={100} low={REST_THRESHOLD} value={energy} /></div>
-    <div data-vital="hunger"><span>饥饿</span><strong>{hunger}<span> / 100</span></strong>
-      <meter aria-label="饥饿" min={0} max={100} high={HUNGER_THRESHOLD - 1} optimum={0} value={hunger} /></div>
+    <div data-vital="hunger"><span>饱腹</span><strong>{100 - hunger}<span> / 100</span></strong>
+      <meter aria-label="饱腹" min={0} max={100} low={100 - HUNGER_THRESHOLD} optimum={100} value={100 - hunger} /></div>
     <div data-vital="mood" title={mood?.reason}><span>心情</span><strong>{mood ? mood.kind === 'pleased' ? '愉快' : '失落' : '平静'}</strong></div>
   </div>;
 }
@@ -181,6 +182,10 @@ export function RoutinePanel({ own, at, connected, residentKey, usesRules, names
 
 function GoalProgress({ own, names, usesRules }: { own: OwnLifeView; names: Record<string, string>; usesRules: boolean }) {
   const { current, rent, running, requiredRent } = own.goal;
+  if (current === 'firstHome') {
+    const house = own.housing.homes.find(home => home.owned);
+    return <small>{house ? '已拥有' + house.label : `首套花园住宅 ${HOMES.garden.price} 券 · 另留两份热餐钱 ${MEALS.lunch.price * 2} 券 · 当前 ${own.budget.balance} 券`}</small>;
+  }
   if (current === 'rent') {
     if (rent.paid) return <small>已用经营盈利支付 {rent.paid.amount} 张租金 · {HOMES[rent.paid.homeId].label}</small>;
     return <>
@@ -210,8 +215,8 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
   const remaining = lease ? Math.ceil((lease.paidThrough - at) / 1000) : 0;
 
   return <div className={styles.housingPanel}>
-    {current ? <p>现住 {current.label} · 剩 {Math.floor(remaining / 60)} 分 {remaining % 60} 秒</p>
-      : <p>选一处住址租住。上班路程按实际步行路线估算。</p>}
+    {current ? <p>现住 {current.label} · {current.owned ? '自有住宅' : `租期剩 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒`}</p>
+      : <p>可用 {own.budget.balance} 张生活券 · 选择住处</p>}
     {rest && <p role="status">{at < rest.arrivesAt ? '正在回家' : '在家休息'} · 精力将在休息结束后恢复</p>}
     {own.homePhoto && <section className={styles.lifeCard} aria-label="家中的明信片">
       <strong>{HOBBY_PHOTO_SPOTS[own.homePhoto.site].label}</strong>
@@ -227,8 +232,11 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
     <ul className={styles.housingList}>
       {homes.map(home => {
         const option = options.find(item => item.command.action === 'rentHome' && item.command.homeId === home.id);
+        const purchase = options.find(item => item.command.action === 'buyHome' && item.command.homeId === home.id);
+        const move = options.find(item => item.command.action === 'moveHome' && item.command.homeId === home.id);
         return <li key={home.id} className={styles.lifeCard}>
           <div className={styles.panelHead}><strong>{home.label}</strong>{home.current && <small>现住</small>}</div>
+          <small>{home.tier} · 回家休息最多恢复 {home.recovery} 精力{home.id === 'skyline' && ' · 好心情'}</small>
           <small>房租 {home.rent} 张 / {RENT_PERIOD_MS / 60_000} 分钟{home.commuteSeconds === undefined
             ? ' · 入职后可比较通勤' : ' · 单程步行约 ' + home.commuteSeconds + ' 秒'}</small>
           {home.reason && <small>{home.reason}</small>}
@@ -239,6 +247,9 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
               {option.label}
             </button>
           </div>}
+          {move && <button type="button" disabled={locked} onClick={() => void submit(move.command, '已安排搬回自有住宅。')}>搬回自有住宅</button>}
+          {!home.owned && <button type="button" disabled={locked || !purchase} onClick={() =>
+            purchase && void submit(purchase.command, '已购入' + home.label + '。')}>全款买入 · {home.price} 券</button>}
         </li>;
       })}
     </ul>
@@ -499,6 +510,24 @@ function BreakfastStall({ own, active, site, names, at, connected }: {
   </section>;
 }
 
+export function DiningPanel({ own, at, connected }: LifeProps) {
+  const { locked, submit, feedback } = useLifeAction(at, connected);
+  const { order, menu } = own.dining;
+  return <section className={styles.lifeCard} aria-label="咖啡街餐桌">
+    <div className={styles.panelHead}><strong>咖啡街餐桌</strong><small>余额 {own.budget.balance} 券</small></div>
+    <small>单人餐费到店结算。双人聚餐可从对方的居民卡发起。</small>
+    {order && <p role="status">正在前往咖啡街 · {MEALS[order.meal].label}</p>}
+    {menu.map(item => <div key={item.id} className={styles.lifeCard}>
+      <div className={styles.panelHead}><strong>{item.label}</strong><small>{item.price} 券</small></div>
+      <small>饱腹 +{item.satiety} · 精力 +{item.energy}{item.id === 'supper' && ' · 好心情'}</small>
+      <button type="button" disabled={locked || !item.available} onClick={() => void submit(
+        { action: 'orderMeal', meal: item.id }, '已安排前往咖啡街。'
+      )}>{own.budget.balance < item.price ? '余额不足' : '前往用餐'}</button>
+    </div>)}
+    {feedback}
+  </section>;
+}
+
 export function MarketPanel({ own, at, connected, state, orders, storefronts, names }: {
   own?: OwnLifeView; at: number; connected: boolean; state: SharedPilotView['life']['workplaces'];
   orders: SharedPilotView['life']['supplyOrders'];
@@ -645,11 +674,13 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
       </div>
     </div>)}
     {lastOffer && <p className={styles.lifeMeta}>{names[lastOffer.to] ?? lastOffer.to} · {CITY_SOCIAL[lastOffer.verb]} · {
-      lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
+      lastOffer.status === 'accepted' && socialMeal(lastOffer.verb) ? '已聚餐，由你结账'
+        : lastOffer.verb === 'invite' && lastOffer.status === 'accepted' ? '已见面' : offerStatus[lastOffer.status]
     }</p>}
     {lastMemory && <div className={styles.lifeCard}>
       <strong>居民回忆</strong>
-      <p>在咖啡街和{names[lastMemory.peer] ?? lastMemory.peer}见了面。</p>
+      <p>在咖啡街和{names[lastMemory.peer] ?? lastMemory.peer}{lastMemory.occasion === 'date' ? '共进了约会晚餐'
+        : lastMemory.occasion === 'treat' ? '一起吃了热餐' : '见了面'}。</p>
       <time dateTime={new Date(lastMemory.happenedAt).toISOString()}>{new Date(lastMemory.happenedAt).toLocaleString('zh-CN')}</time>
     </div>}
     {lines.length > 0 && <div className={styles.lifeCard}>
@@ -662,6 +693,7 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
     </div>)}
     {own.inbox.filter(offer => !peer || offer.from === peer).map(offer => <div key={offer.id} className={styles.lifeCard}>
       <strong>{names[offer.from] ?? offer.from}发来「{CITY_SOCIAL[offer.verb]}」</strong>
+      {socialMeal(offer.verb) && <small>由对方请客 · 双方到咖啡街用餐后结账</small>}
       <small>还可回应 {replyTime(offer.deadline, at)}{!offer.canAccept && ' · 在相关地点空闲时可接受'}</small>
       <div className={styles.lifeButtons}>
         <button type="button" disabled={locked || !offer.canAccept} onClick={() => void submit({ action: 'socialReply', offerId: offer.id, decision: 'accept' }, '已接受。')}>接受</button>

@@ -27,7 +27,7 @@ import { FISHING_STATUS, PIER_ANGLER } from '../../../lib/shared-pilot-fishing';
 import { EXPLORATION_LINE_MS } from '../../../lib/shared-pilot-exploration';
 import { SharedNpcPanel } from './SharedNpcPanel';
 import { LakeCatchDialog, type LakeReward } from './LakeCatchDialog';
-import { CareerPanel, HousingPanel, MarketPanel, ResidentActions, ResidentSocialPanel, ResidentVitals, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
+import { CareerPanel, DiningPanel, HousingPanel, MarketPanel, ResidentActions, ResidentSocialPanel, ResidentVitals, RoutinePanel, WorkplaceStatus, type OwnLifeView } from './CityLifePanel';
 import { CITY_JOBS } from '../../../lib/shared-pilot-life';
 import { CAFE_OWNER, CITY_NPCS, PIER_FISHER, cityNpcNames } from '../../../lib/shared-pilot-city-npc';
 import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
@@ -374,7 +374,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
               if (panel === 'directory' && building === 'market') { closeExplorer(); return; }
               panelTrigger.current = event.currentTarget;
               inspect({ kind: 'building', id: 'market' });
-            }}><CityGlyph name="market" /><span>市集补给</span></button>}
+            }}><CityGlyph name="market" /><span>用餐与市集</span></button>}
           {ownResident && <button type="button" aria-controls="shared-city-notes" aria-expanded={panel === 'notes'}
             onClick={event => togglePanel('notes', event.currentTarget)}>
             <CityGlyph name="note" /><span>递纸条</span>
@@ -421,6 +421,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const progress = progressWindow && snapshot ? Math.round(100 * Math.min(1, Math.max(0,
             (snapshot.serverTime - progressWindow.start) / Math.max(1, progressWindow.end - progressWindow.start)))) : 0;
           const destination = movement?.destination.place;
+          const outing = snapshot?.life.outings.find(item => item.participants.includes(id));
           const speaking = meeting?.status === 'talking' && (id === meeting.invitee || id === meeting.inviter);
           const waiting = meeting?.status === 'accepted' && social?.arrived.includes(id);
           const inspection = task?.status === 'surveying' ? task.inspections[id] : undefined;
@@ -433,6 +434,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 : resident ? (profile ? '城市规则 Agent' : '城市演示居民') : '连接中'}</small>
             <strong role="status" data-resident-status={id}>{jobStatus ?? hobbyStatus ?? photoStatus ?? theatreStatus ?? (snapshot?.life.supplyOrders.some(order => order.assigned === id) ? '执行市集补货委托'
               : storefront ? (storefront.seller === id ? '正在经营' + STALL_LABELS[storefront.site] : '正在' + STALL_LABELS[storefront.site] + '代班')
+              : outing ? (moving ? '正在赴约 · ' : '已到场 · ') + outing.label
+              : id === ownResident && lifeProps?.own.dining.order ? '前往咖啡街用餐'
               : snapshot?.life.marketCustomers.includes(id) && !moving ? '在街角市集找补给'
               : snapshot?.life.homeResting.includes(id) ? '在家休息'
               : snapshot?.life.resting.includes(id) ? '正在休息'
@@ -468,6 +471,10 @@ export function SharedCity({ children }: { children: ReactNode }) {
                 <small>{residentNames[tradeoff.peer]}想约去{OUTINGS[tradeoff.outing].label}，这班约 {Math.ceil((tradeoff.shiftEnd - lifeProps.at) / 1000)} 秒后结束。</small>
                 <button type="button" onClick={event => { if (panel !== 'notes') togglePanel('notes', event.currentTarget); }}>给 Agent 一个建议</button>
               </div>}
+              {lifeProps.own.inbox.filter(offer => offer.verb === 'treat' || offer.verb === 'date').slice(0, 1).map(offer =>
+                <button key={offer.id} type="button" onClick={() => inspect({ kind: 'resident', id: offer.from })}>
+                  {residentNames[offer.from] ?? offer.from}邀你{offer.verb === 'date' ? '约会' : '吃饭'} · 查看邀请
+                </button>)}
               {photoPeer && ownPhotoPlan?.status === 'invited' && <p className={styles.lifeMeta}>
                 {ownPhotoPlan.replyFrom === id ? '约拍待回应 · ' + residentNames[photoPeer] : '等' + residentNames[photoPeer] + '回复约拍'}
               </p>}
@@ -522,6 +529,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onManager={() => inspect(WORKS_MANAGER)} />}
         {selection?.kind === 'building' && selection.id === 'forum' && <SharedCivicPanel
           snapshot={snapshot} ownResident={ownResident} connected={status === 'live'} />}
+        {lifeProps && (atWorkplace === 'market' || atWorkplace === 'cafe') && <DiningPanel {...lifeProps} />}
         {snapshot && atWorkplace === 'market' && <MarketPanel own={lifeProps?.own} at={snapshot.serverTime}
           connected={status === 'live'} state={snapshot.life.workplaces} orders={snapshot.life.supplyOrders}
           storefronts={snapshot.life.storefronts} names={residentNames} />}
@@ -553,7 +561,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         </HudPanel>
         <HudPanel id="hobbies" title="兴趣与活动" open={panel === 'hobbies'} onClose={closeExplorer}>
           <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} album={lifeProps.own.photoAlbum} albumFocus={albumFocus}
-            canDisplay={Boolean(lifeProps.own.housing.lease)} homePhotoId={lifeProps.own.homePhoto?.id}
+            canDisplay={Boolean(lifeProps.own.housing.residence)} homePhotoId={lifeProps.own.homePhoto?.id}
             actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
             onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onResident={id => inspect({ kind: 'resident', id })} />
         </HudPanel>

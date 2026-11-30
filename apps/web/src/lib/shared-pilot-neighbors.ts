@@ -26,7 +26,7 @@ export function recordEncounter(state: Neighborhood, a: Resident, b: Resident, p
 }
 
 export function encounterLabel(place: EncounterPlace) {
-  if (place === 'garden' || place === 'north') return HOMES[place].label;
+  if (place === 'garden' || place === 'north' || place === 'skyline') return HOMES[place].label;
   return CITY_PLACES[place];
 }
 

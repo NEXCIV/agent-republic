@@ -62,6 +62,65 @@ function city() {
   };
 }
 
+sqliteTest('lets two separately created players dine together and see their own housing and meal budgets', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('小禾', 'citizen');
+    const b = await t.claim('阿舟', 'builder');
+    const send = (cookie: string, fields: object) => t.change({ requestId: randomUUID(), ...fields }, cookie);
+    const before = await t.get(a.cookie);
+    expect(before.ownLife.housing.homes).toHaveLength(3);
+    expect(before.ownLife.dining.menu).toHaveLength(3);
+    const invite = await send(a.cookie, { action: 'socialOffer', target: b.profile.residentId, verb: 'date' });
+    expect(invite.ok).toBe(true);
+    const inbox = (await t.get(b.cookie)).ownLife.inbox;
+    expect(inbox[0]).toMatchObject({ verb: 'date', from: a.profile.residentId });
+    expect((await send(b.cookie, { action: 'socialReply', offerId: inbox[0].id, decision: 'accept' })).ok).toBe(true);
+    const meeting = (await t.get(a.cookie)).life.outings[0];
+    expect(meeting.label).toBe('晚餐约会');
+    t.advanceTo(meeting.endsAt);
+    t.restart();
+    expect((await t.get(a.cookie)).ownLife.budget.balance).toBe(before.ownLife.budget.balance - 12);
+    expect((await t.get(b.cookie)).ownLife.routine.mood.kind).toBe('pleased');
+    expect((await t.get(b.cookie)).ownLife.budget.balance).toBe(12);
+  } finally { t.close(); }
+});
+
+sqliteTest('rechecks the host wallet when dinner finishes and rules respect a guest preferring solitude', async () => {
+  const t = city();
+  try {
+    const a = await t.claim('林帆', 'citizen');
+    const b = await t.claim('小雨', 'builder');
+    const send = async (cookie: string, fields: object) => {
+      const reply = await t.change({ requestId: randomUUID(), ...fields }, cookie);
+      expect(reply.ok).toBe(true);
+    };
+    await send(b.cookie, { action: 'setSocialStyle', socialStyle: 'solo' });
+    await send(b.cookie, { action: 'setRoutine', enabled: true });
+    await send(a.cookie, { action: 'socialOffer', target: b.profile.residentId, verb: 'treat' });
+    const start = (await t.get()).serverTime;
+    t.advanceTo(start + 1500);
+    const own = (await t.get(b.cookie)).ownLife;
+    expect(own.routine.next.command).toMatchObject({ action: 'socialReply', decision: 'decline' });
+    await send(b.cookie, own.routine.next.command);
+    expect((await t.get(a.cookie)).ownLife.budget.balance).toBe(12);
+    await send(b.cookie, { action: 'setSocialStyle', socialStyle: 'social' });
+    await send(a.cookie, { action: 'socialOffer', target: b.profile.residentId, verb: 'date' });
+    t.advanceTo(start + 3200);
+    const accepted = (await t.get(b.cookie)).ownLife.routine.next.command;
+    expect(accepted).toMatchObject({ action: 'socialReply', decision: 'accept' });
+    await send(b.cookie, accepted);
+    const end = (await t.get()).life.outings[0].endsAt;
+    await send(a.cookie, { action: 'exchangeTransfer', direction: 'deposit', tickets: 4 });
+    t.advanceTo(end);
+    const after = (await t.get(a.cookie)).ownLife;
+    expect(after.budget.balance).toBe(8);
+    expect(after.outbox.at(-1).status).toBe('expired');
+    expect(after.socialMemories).toHaveLength(0);
+    expect((await t.get(b.cookie)).ownLife.budget.balance).toBe(12);
+  } finally { t.close(); }
+});
+
 function cookieFrom(response: Response) {
   const header = response.headers.get('set-cookie');
   expect(header).toMatch(/HttpOnly.*SameSite=strict/i);

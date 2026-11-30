@@ -13,7 +13,8 @@ import { ENERGY_CHANGE, FIRST_SHIFT_DELAY_MS, HUNGER_THRESHOLD, hungerAt, needsM
 import { alternateFood, endMarketVisit, marketActions, marketDemand, marketOccupied, marketView, MARKET_WAIT_MS, waitAtMarket,
   type MarketVisits } from './shared-pilot-market';
 import { deliveryOpen, DELIVERY_ENERGY, DELIVERY_PAY, PICKUP_WINDOW_MS, supplyActions, supplyOrders, supplyView, type SupplyDeliveries } from './shared-pilot-supply';
-import { chooseLeaseRenewal, HOME_REST_ENERGY, HOME_REST_MS, HOMES, housingActions, housingView, RENT_PERIOD_MS,
+import { mealId, MEALS, socialMeal, type DiningTrip, type MealId, type MealOrder } from './shared-pilot-dining';
+import { chooseLeaseRenewal, residenceAt, HOME_REST_MS, HOMES, housingActions, housingView, RENT_PERIOD_MS,
   type HomeId, type HousingLedger } from './shared-pilot-housing';
 import { activeStalls, breakfastActions, chooseStall, closeStall, findStall, publicStall, recordStallCustomer,
   STALL_COST, STALL_LABELS, stallActive, stallsBusyUntil, stallView, startStall, type ActiveStall, type BreakfastMarket, type StallSite } from './shared-pilot-breakfast';
@@ -43,12 +44,13 @@ export const CITY_JOBS = {
 } as const;
 export const CITY_SOCIAL = {
   greet: '打招呼', coffee: '请喝咖啡', gift: '送城市明信片', invite: '约在咖啡街见面',
+  treat: '请吃街坊热餐 · 双人 ' + MEALS.lunch.price * 2 + ' 券', date: '邀约晚餐 · 双人 ' + MEALS.supper.price * 2 + ' 券',
   help: '请帮忙巡查', disagree: '表达不满', apologize: '道歉',
 } as const;
 
 type Resident = SharedPilotResidentId;
 const jobSchema = z.enum(['cafe', 'works', 'market', 'pier', 'theatre']);
-const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize']);
+const verbSchema = z.enum(['greet', 'coffee', 'gift', 'invite', 'help', 'disagree', 'apologize', 'treat', 'date']);
 const targetSchema = z.custom<Resident>(value => SHARED_SIMULATION_RESIDENT_IDS.some(id => id === value));
 const requestId = sharedPilotMoveRequestSchema.shape.requestId;
 export const lifeActionSchema = z.discriminatedUnion('action', [
@@ -72,6 +74,7 @@ export const lifeActionSchema = z.discriminatedUnion('action', [
   ...photoActions,
   homePhotoAction,
   ...marketActions,
+  z.object({ action: z.literal('orderMeal'), meal: mealId, requestId }).strict(),
   ...supplyActions,
   ...housingActions,
   ...breakfastActions,
@@ -90,8 +93,8 @@ type Career = {
 type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
 type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
-  status: OfferStatus; group?: number; meetAt?: number };
-type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe' };
+  status: OfferStatus; group?: number; meetAt?: number; trips?: { host: DiningTrip; guest: DiningTrip } };
+type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe'; occasion?: 'treat' | 'date' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
   kind: 'JOB_HIRED' | 'JOB_CHANGED' | 'JOB_LEFT' | 'JOB_LEAVE' | 'SUPPLY_DELIVERED' | 'SHIFT_FINISHED' | 'WORK_CHECKED' | 'SOCIAL_ACCEPTED' | 'SOCIAL_LOCAL' | 'PEER_SPOKE' | 'PLAN_AGREED' | 'PLAN_FULFILLED'; verb?: SocialVerb };
 type Receipt = { action: LifeAction['action']; residentId: Resident; acceptedAt: number; offerId?: string; lineId?: string; provenance: 'AI_SIMULATED'; mode: 'DEMO' };
@@ -105,6 +108,7 @@ export type LifeState = {
   receipts: Record<Resident, Record<string, { hash: string; receipt: Receipt }>>;
   workplaces?: WorkplaceState;
   marketVisits?: MarketVisits;
+  dining?: Partial<Record<Resident, MealOrder>>;
   supplyDeliveries?: SupplyDeliveries;
   housing?: HousingLedger;
   breakfast?: BreakfastMarket;
@@ -138,9 +142,13 @@ const LEAVE_MS = 90_000;
 const isDirect = (verb: SocialVerb) => verb === 'greet' || verb === 'disagree';
 const otherResident = (actor: Resident): Resident => actor === '01' ? '02' : '01';
 
-function canAccept(offer: Offer, context: LifeContext) {
+const isOuting = (verb: SocialVerb) => verb === 'invite' || Boolean(socialMeal(verb));
+
+function canAccept(offer: Offer, context: LifeContext, life: LifeState) {
   if (!context.free[offer.to]) return false;
-  if (offer.verb === 'invite') return context.free[offer.from] && context.meetingGroup !== undefined;
+  const meal = socialMeal(offer.verb);
+  if (meal && balanceOf(life, offer.from) < 2 * MEALS[meal].price) return false;
+  if (isOuting(offer.verb)) return context.free[offer.from] && context.meetingGroup !== undefined;
   const pair = context.pair(offer.from, offer.to);
   if (offer.verb === 'coffee') return pair.near && pair.atCafe;
   if (offer.verb === 'help') return pair.near && pair.helpAvailable;
@@ -193,6 +201,16 @@ function eatMeal(life: LifeState, actor: Resident, at: number, item: MarketFood,
 }
 
 export const activeShift = (life: LifeState | undefined, id: Resident, at: number) => (life?.careers[id]?.shift?.endsAt ?? 0) > at;
+
+function serveMeal(life: LifeState, who: Resident, meal: MealId, at: number, bill: number, occasion?: string) {
+  const food = MEALS[meal];
+  const routine = residentRoutine(life, who);
+  const text = occasion ? occasion + ' · ' + food.label : '在咖啡街吃了' + food.label;
+  const hungerChange = -relieveHunger(routine, at, food.satiety);
+  (life.tickets ??= {})[who] = balanceOf(life, who) - bill;
+  recordRoutine(routine, at, text, { ticketChange: -bill, energyChange: food.energy, hungerChange });
+  if (occasion || meal === 'supper') setMood(routine, at, 'pleased', text);
+}
 const availableAt = (life: LifeState, who: Resident) => Math.max(life.careers[who]?.shift?.endsAt ?? 0, life.hobbies?.profiles[who]?.activity?.endsAt ?? 0,
   life.routines?.[who]?.restUntil ?? 0, life.routines?.[who]?.benchUntil ?? 0, life.housing?.[who]?.rest?.endsAt ?? 0,
   stallsBusyUntil(life.breakfast, who),
@@ -250,7 +268,7 @@ const bounded = (value: number) => Math.min(100, Math.max(0, value));
 function changeRelationship(life: LifeState, from: Resident, to: Resident, verb: SocialVerb) {
   const changes: Record<SocialVerb, [number, number, number]> = {
     greet: [3, 1, 0], gift: [3, 6, 0], coffee: [4, 5, 0], invite: [8, 5, -2],
-    help: [3, 3, 0], disagree: [1, -4, 18], apologize: [1, 3, -20],
+    help: [3, 3, 0], disagree: [1, -4, 18], apologize: [1, 3, -20], treat: [5, 4, -2], date: [5, 4, -2],
   };
   const [familiarity, trust, tension] = changes[verb];
   for (const id of [from, to]) {
@@ -341,6 +359,16 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     neighborPair(life.neighborhood ??= {}, plan.from, plan.to).activity = { label: '在' + CITY_PLACES[plan.place] + '赴约', at };
   });
   if (migrateFoodStock(life.workplaces, at)) changed = true;
+  for (const who of Object.keys(life.dining ?? {}) as Resident[]) {
+    const order = life.dining![who]!;
+    if (at < order.arrivesAt) continue;
+    const price = MEALS[order.meal].price;
+    if (tripArrival?.(who, order.tripId) === order.arrivesAt && balanceOf(life, who) >= price) {
+      serveMeal(life, who, order.meal, order.arrivesAt, price);
+    } else recordRoutine(residentRoutine(life, who), order.arrivesAt, '用餐取消 · 未扣券');
+    delete life.dining![who];
+    changed = true;
+  }
   const breakfast = life.breakfast;
   if (breakfast) for (const stall of activeStalls(breakfast)) {
     if (advanceBreakfastCover(life, breakfast, stall, at, tripArrival)) changed = true;
@@ -361,8 +389,9 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     if (rest && at >= rest.endsAt) {
       if (tripArrival?.(id, rest.tripId) === rest.arrivesAt) {
         recordRoutine(residentRoutine(life, id), rest.endsAt, '在' + HOMES[rest.homeId].label + '休息完毕', {
-          energyChange: HOME_REST_ENERGY,
+          energyChange: HOMES[rest.homeId].recovery,
         });
+        if (rest.homeId === 'skyline') setMood(residentRoutine(life, id), rest.endsAt, 'pleased', '在景观套房睡了个好觉');
       }
       delete housing.rest;
       changed = true;
@@ -434,18 +463,35 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
   for (const offer of life.offers) {
     if (offer.status === 'pending' && offer.deadline <= at) { offer.status = 'expired'; changed = true; }
     if (offer.status !== 'meeting' || offer.meetAt === undefined || at < offer.meetAt) continue;
+    const meal = socialMeal(offer.verb);
+    const occasion = offer.verb === 'date' ? '在咖啡街约会' : '在咖啡街一起吃饭';
+    if (meal) {
+      const trips = offer.trips;
+      const bill = MEALS[meal].price * 2;
+      if (!trips || tripArrival?.(offer.from, trips.host.tripId) !== trips.host.arrivesAt
+        || tripArrival?.(offer.to, trips.guest.tripId) !== trips.guest.arrivesAt || balanceOf(life, offer.from) < bill) {
+        offer.status = 'expired';
+        for (const who of [offer.from, offer.to]) recordRoutine(residentRoutine(life, who), offer.meetAt, '聚餐未完成 · 未扣券');
+        changed = true;
+        continue;
+      }
+      serveMeal(life, offer.from, meal, offer.meetAt, bill, '和 ' + offer.to + ' 号' + occasion);
+      serveMeal(life, offer.to, meal, offer.meetAt, 0, '受 ' + offer.from + ' 号邀请' + occasion);
+    }
     offer.status = 'accepted';
-    changeRelationship(life, offer.from, offer.to, 'invite');
-    neighborPair(life.neighborhood ??= {}, offer.from, offer.to).activity = { label: '在咖啡街见面', at: offer.meetAt };
+    changeRelationship(life, offer.from, offer.to, offer.verb);
+    const experience = meal ? occasion : '在咖啡街见面';
+    neighborPair(life.neighborhood ??= {}, offer.from, offer.to).activity = { label: experience, at: offer.meetAt };
     const memories = life.socialMemories ??= {};
     for (const resident of [offer.from, offer.to]) {
       const memory: SocialMemory = {
         offerId: offer.id, peer: resident === offer.from ? offer.to : offer.from, happenedAt: offer.meetAt, kind: 'outing', place: 'cafe',
+        ...(offer.verb === 'treat' || offer.verb === 'date' ? { occasion: offer.verb } : {}),
       };
       memories[resident] = [...(memories[resident] ?? []), memory].slice(-16);
     }
-    log(life, { residentId: offer.from, target: offer.to, verb: 'invite',
-      happenedAt: offer.meetAt, kind: 'SOCIAL_ACCEPTED', text: `${offer.from} 号和 ${offer.to} 号在咖啡街见了面。` });
+    log(life, { residentId: offer.from, target: offer.to, verb: offer.verb,
+      happenedAt: offer.meetAt, kind: 'SOCIAL_ACCEPTED', text: `${offer.from} 号和 ${offer.to} 号${experience}。` });
     changed = true;
   }
   return changed;
@@ -459,7 +505,9 @@ function contactKey(actor: Resident, peer: Resident, verb: SocialVerb) {
 function socialIssue(life: LifeState, actor: Resident, peer: Resident, verb: SocialVerb, at: number, context: LifeContext) {
   const pair = context.pair(actor, peer);
   if (!context.free[actor] || (isDirect(verb) && !context.free[peer])) return '居民正在忙，等空下来再互动。';
-  if (verb !== 'invite' && !pair.near) return '两位居民需要先到附近。';
+  if (!isOuting(verb) && !pair.near) return '两位居民需要先到附近。';
+  const meal = socialMeal(verb);
+  if (meal && balanceOf(life, actor) < 2 * MEALS[meal].price) return '生活券不足以支付两人餐费。';
   if (verb === 'coffee' && !pair.atCafe) return '到咖啡街可以请对方喝咖啡。';
   if (verb === 'help' && !pair.helpAvailable) return '现场没有可领取的巡查。';
   if (verb === 'apologize' && bond(life, actor, peer).tension <= 0) return '目前没有需要道歉的冲突。';
@@ -467,7 +515,7 @@ function socialIssue(life: LifeState, actor: Resident, peer: Resident, verb: Soc
   const last = life.contacts[contactKey(actor, peer, verb)];
   if (last !== undefined && at < last + (verb === 'greet' ? 45_000 : 90_000)) return '刚进行过这项互动，请稍后再试。';
   if (!isDirect(verb) && life.offers.some(offer => ((offer.from === actor && offer.to === peer) || (offer.from === peer && offer.to === actor))
-    && (offer.status === 'meeting' || (offer.status === 'pending' && (!pair.playerPair || (offer.verb === 'invite') === (verb === 'invite')))))) return '请先处理已有的邀请。';
+    && (offer.status === 'meeting' || (offer.status === 'pending' && (!pair.playerPair || isOuting(offer.verb) === isOuting(verb)))))) return '请先处理已有的邀请。';
 }
 
 function canWorkStep(shift: Shift | undefined, step: 0 | 1, at: number) {
@@ -488,10 +536,10 @@ function transferIssue(life: LifeState, actor: Resident, job: JobId, at: number,
 }
 
 function commuteOptions(life: LifeState, actor: Resident, at: number, context: LifeContext): JobCommutes {
-  const lease = life.housing?.[actor]?.lease;
+  const home = residenceAt(life.housing?.[actor], at);
   const commute = context.commute;
-  if (!lease || at >= lease.paidThrough || !commute) return {};
-  return Object.fromEntries(jobSchema.options.map(job => [job, commute(lease.homeId, job, actor)]));
+  if (!home || !commute) return {};
+  return Object.fromEntries(jobSchema.options.map(job => [job, commute(home, job, actor)]));
 }
 
 export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
@@ -524,7 +572,8 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
 }
 
 type Effects = { start: (job: JobId) => number; coffee: () => void; prepareCoffee: (orderId: string) => string | undefined;
-  help: () => void; meet: (peer: Resident, group: number) => number; newId: () => string; hobby: (action: HobbyCommand) => void;
+  help: () => void; meet: (peer: Resident, group: number, label: string) => { host: DiningTrip; guest: DiningTrip };
+  mealTrip: (label: string) => DiningTrip; newId: () => string; hobby: (action: HobbyCommand) => void;
   homeTrip: (homeId: HomeId, label: string) => { tripId: string; arrivesAt: number };
   supplyTrip: (target: 'pier' | 'market') => { tripId: string; arrivesAt: number };
   stallTrip: (side: 'seller' | 'buyer' | 'helper', site: StallSite) => { tripId: string; arrivesAt: number };
@@ -698,6 +747,31 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       (breakfast.purchases ??= {})[actor] = { at, paid: stall.price, ...meal, site, item };
       break;
     }
+    case 'orderMeal': {
+      const meal = MEALS[action.meal];
+      if (!context.free[actor] || life.dining?.[actor]) throw new LifeActionError('BUSY', '请先完成当前安排。');
+      if (balanceOf(life, actor) < meal.price) throw new LifeActionError('CONFLICT', '生活券不足。');
+      (life.dining ??= {})[actor] = { ...effects.mealTrip('去咖啡街吃' + meal.label), meal: action.meal };
+      break;
+    }
+    case 'buyHome':
+    case 'moveHome': {
+      const selection = ownHousing(life, actor, at, context);
+      if (!selection.options.some(({ command }) => command.action === action.action && command.homeId === action.homeId)) {
+        throw new LifeActionError('CONFLICT', '请检查生活券、产权和当前安排。');
+      }
+      const state = (life.housing ??= {})[actor] ??= {};
+      const home = HOMES[action.homeId];
+      if (selection.residence !== action.homeId) effects.homeTrip(action.homeId, '搬入' + home.label);
+      if (action.action === 'buyHome') {
+        (state.owned ??= []).push(action.homeId);
+        (life.tickets ??= {})[actor] = balanceOf(life, actor) - home.price;
+        recordRoutine(residentRoutine(life, actor), at, '买下' + home.label, { ticketChange: -home.price });
+      } else recordRoutine(residentRoutine(life, actor), at, '搬回' + home.label);
+      delete state.lease;
+      state.occupiedOwned = action.homeId;
+      break;
+    }
     case 'rentHome': {
       const selection = ownHousing(life, actor, at, context);
       const option = selection.homes.find(home => home.id === action.homeId)!;
@@ -706,6 +780,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       const current = option.current;
       const verb = current ? '续租' : selection.lease ? '搬往' : '租下';
       if (!current) effects.homeTrip(action.homeId, verb + option.label);
+      delete housing.occupiedOwned;
       housing.lease = { homeId: action.homeId,
         rentedAt: current ? selection.lease!.rentedAt : at,
         paidThrough: (current ? selection.lease!.paidThrough : at) + RENT_PERIOD_MS };
@@ -723,13 +798,13 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     }
     case 'restAtHome': {
       const selection = ownHousing(life, actor, at, context);
-      if (!selection.lease || !selection.options.some(option => option.command.action === 'restAtHome')) {
-        throw new LifeActionError('CONFLICT', '回家休息需要有效租期、空闲时间和可以恢复的精力。');
+      if (!selection.residence || !selection.options.some(option => option.command.action === 'restAtHome')) {
+        throw new LifeActionError('CONFLICT', '有住处、精力未满且空闲时可以回家休息。');
       }
-      const { homeId, paidThrough } = selection.lease;
+      const homeId = selection.residence;
       const trip = effects.homeTrip(homeId, '回' + HOMES[homeId].label + '休息');
       const endsAt = trip.arrivesAt + HOME_REST_MS;
-      if (endsAt > paidThrough) throw new LifeActionError('CONFLICT', '预计休息结束时租期已过，请先续租。');
+      if (selection.lease && endsAt > selection.lease.paidThrough) throw new LifeActionError('CONFLICT', '预计休息结束时租期已过，请先续租。');
       life.housing![actor]!.rest = { ...trip, homeId, endsAt };
       recordRoutine(residentRoutine(life, actor), at, '回' + HOMES[homeId].label + '休息', { reason });
       break;
@@ -874,8 +949,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       break;
     }
     case 'setHomePhoto': {
-      const lease = life.housing?.[actor]?.lease;
-      if (!life.hobbies || !lease || lease.paidThrough <= at
+      if (!life.hobbies || !residenceAt(life.housing?.[actor], at)
         || (action.photoId !== null && !accessiblePhoto(life.hobbies.photos, actor, action.photoId))) {
         throw new LifeActionError('CONFLICT', '需要有效租约和自己可以收藏的作品。');
       }
@@ -987,7 +1061,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (actor === peer || !context.peers.includes(peer)) throw new LifeActionError('INVALID_REQUEST', '请选择另一位居民。');
       const pair = context.pair(actor, peer);
       const issue = socialIssue(life, actor, peer, action.verb, at, context);
-      if (issue) throw new LifeActionError(action.verb !== 'invite' && !pair.near ? 'UNREACHABLE' : 'CONFLICT', issue);
+      if (issue) throw new LifeActionError(!isOuting(action.verb) && !pair.near ? 'UNREACHABLE' : 'CONFLICT', issue);
       life.contacts[contactKey(actor, peer, action.verb)] = at;
       if (isDirect(action.verb)) {
         if (action.verb === 'greet' && pair.playerPair) neighborPair(life.neighborhood ??= {}, actor, peer).greeted = true;
@@ -995,7 +1069,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         changeRelationship(life, actor, peer, action.verb);
         log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
       } else {
-        const wait = action.verb === 'invite' && pair.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
+        const wait = isOuting(action.verb) && pair.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
         const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + wait };
         const firstFinished = life.offers.findIndex(entry => entry.status !== 'pending' && entry.status !== 'meeting');
         if (life.offers.length >= 24 && firstFinished >= 0) life.offers.splice(firstFinished, 1);
@@ -1012,15 +1086,16 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (action.decision === 'decline') { offer.status = 'declined'; break; }
       const verb = offer.verb;
       const peer = offer.from;
-      if (!canAccept(offer, context)) throw new LifeActionError('BUSY', '请等相关居民空闲并到达活动地点。');
+      if (!canAccept(offer, context, life)) throw new LifeActionError('BUSY', '请确认双方的安排和餐费预算。');
       if (verb === 'coffee') effects.coffee();
       if (verb === 'help') effects.help();
-      if (verb === 'invite') {
+      if (isOuting(verb)) {
         const group = context.meetingGroup;
         if (group === undefined) throw new LifeActionError('BUSY', '咖啡街的会面位置都在使用，请稍后回应。');
         offer.status = 'meeting';
         offer.group = group;
-        offer.meetAt = effects.meet(peer, group);
+        offer.trips = effects.meet(peer, group, verb === 'date' ? '赴咖啡街晚餐约会' : verb === 'treat' ? '赴咖啡街聚餐' : '赴咖啡街见面');
+        offer.meetAt = Math.max(offer.trips.host.arrivesAt, offer.trips.guest.arrivesAt) + 6000;
         break;
       }
       offer.status = 'accepted';
@@ -1043,7 +1118,8 @@ export function lifeProjection(life: LifeState, at: number) {
         stage: at < shift.arrivesAt ? 'travelling' as const : at < shift.endsAt ? 'working' as const : 'completed' as const } };
   };
   const outings = life.offers.filter(offer => offer.status === 'meeting' && offer.meetAt !== undefined)
-    .map(offer => ({ participants: [offer.from, offer.to], arriveTogetherAt: offer.meetAt! - 6000, endsAt: offer.meetAt! }));
+    .map(offer => ({ participants: [offer.from, offer.to], label: offer.verb === 'date' ? '晚餐约会' : offer.verb === 'treat' ? '朋友聚餐' : '咖啡街会面',
+      arriveTogetherAt: offer.meetAt! - 6000, endsAt: offer.meetAt! }));
   return { careers: Object.fromEntries((Object.keys(life.careers) as Resident[]).map(id => [id, career(id)])) as Record<Resident, ReturnType<typeof career>>, events: life.events, workplaces: workplaceView(life.workplaces, at, marketDemand(life.marketVisits, life.workplaces, at)),
     hobbies: hobbyProjection(life.hobbies),
     gatherings: publicGatherings(life.gatherings), gatheringDemand: gatheringDemand(life.gatherings, at),
@@ -1229,9 +1305,16 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   const tired = routine.energy <= REST_THRESHOLD;
   const upcomingMeetup = meetups.plans.some(plan => (plan.status === 'invited' || plan.status === 'agreed')
     && plan.scheduledAt <= at + MARKET_WAIT_MS + 20_000);
-  const targetHome = housing.lease?.homeId ?? 'garden';
+  const targetHome = housing.residence ?? 'garden';
   const goal = goalView(life.goals, actor, targetHome);
   const pursuingRent = goal.current === 'rent' && !goal.rent.paid;
+  const wallet = balanceOf(life, actor);
+  if (!hungry && !tired && !upcomingMeetup && goal.current === 'firstHome' && !housing.homes.some(home => home.owned)) {
+    const purchase = housing.options.find(({ command }) => command.action === 'buyHome' && command.homeId === 'garden');
+    if (purchase && wallet >= HOMES.garden.price + MEALS.lunch.price * 2) {
+      return { ...purchase, reason: '攒够第一套房款，还能留下两份热餐钱' };
+    }
+  }
   let homeRest: NextActivity | undefined;
   if (!upcomingMeetup) {
     if (pursuingRent && goal.rent.reserved >= goal.requiredRent) {
@@ -1242,7 +1325,7 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
     if (rent) return rent;
     const restAtHome = housing.options.find(option => option.command.action === 'restAtHome');
     const atHomeTime = Math.ceil(homeDistance / 4) * 1000 + HOME_REST_MS;
-    if (tired && homeDistance <= 50 && restAtHome && housing.lease && housing.lease.paidThrough - at >= atHomeTime + 10_000) {
+    if (tired && homeDistance <= 50 && restAtHome && (!housing.lease || housing.lease.paidThrough - at >= atHomeTime + 10_000)) {
       homeRest = { ...restAtHome, reason: '精力偏低，住处就在附近' };
     }
   }
@@ -1266,6 +1349,11 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
       return { label: '去市集买' + MARKET_ITEMS[item].label, reason: reason + '，' + why,
         command: { action: 'goToMarket', item } };
     }
+  }
+  const awaitingStock = market.visit?.unfilled && at < (market.visit.endedAt ?? 0) + RENT_PERIOD_MS;
+  if (!upcomingMeetup && !awaitingStock && hungerAt(routine.hungerClock, at) >= 80 && wallet >= MEALS.snack.price) {
+    const meal = wallet >= MEALS.lunch.price + (housing.lease ? HOMES[housing.lease.homeId].rent : 0) ? 'lunch' : 'snack';
+    return { label: '去咖啡街吃' + MEALS[meal].label, reason: '现在很饿，选一份付得起的餐食', command: { action: 'orderMeal', meal } };
   }
   if (homeRest) return homeRest;
   if (tired) {
@@ -1329,6 +1417,15 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   const leisure = autonomousInterest(hobby, meetups, at, false);
   if (leisure) return leisure;
   if (!hungry && hobby.socialStyle !== 'solo') {
+    if (hobby.socialStyle === 'social' && wallet >= MEALS.supper.price * 2 + HOMES[targetHome].rent + MEALS.lunch.price
+      && !life.offers.some(offer => offer.from === actor && socialMeal(offer.verb) && at - offer.createdAt < RENT_PERIOD_MS)) {
+      const invite = options.socialActions.find(({ command, reason }) => {
+        if (reason || !nearbyResidents.includes(command.target)) return false;
+        const relation = bond(life, actor, command.target);
+        return relation.familiarity >= 3 && relation.tension < 16 && command.verb === (relation.trust >= 12 ? 'date' : 'treat');
+      });
+      if (invite) return { ...invite, reason: '碰到熟人，付完双人餐还有下期租金和饭钱' };
+    }
     for (const option of options.socialActions) {
       const { target, verb } = option.command;
       if (verb !== 'greet' || option.reason || !nearbyResidents.includes(target)) continue;
@@ -1360,7 +1457,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const market = ownMarket(life, actor, at, context);
   const delivery = ownDelivery(life, actor, at, context);
   const housing = ownHousing(life, actor, at, context);
-  const homePhoto = housing.lease ? accessiblePhoto(life.hobbies?.photos, actor, life.hobbies?.homePhotos?.[actor]) : undefined;
+  const homePhoto = housing.residence ? accessiblePhoto(life.hobbies?.photos, actor, life.hobbies?.homePhotos?.[actor]) : undefined;
   const storefronts = { market: ownStall(life, actor, at, context, 'market'), plaza: ownStall(life, actor, at, context, 'plaza') };
   const stores = Object.values(storefronts);
   const routine = routineOf(life.routines, actor);
@@ -1379,12 +1476,23 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const eventOpening = marketWindow && storefronts[marketWindow.site].autonomousOpening;
   const storeOpening = eventOpening ? { ...eventOpening, minutes: 2 as const }
     : storefronts[openingOrder[0]].autonomousOpening ?? storefronts[openingOrder[1]].autonomousOpening;
-  const homeDistance = housing.lease ? context.homeDistance?.(actor, housing.lease.homeId) ?? Infinity : Infinity;
+  const homeDistance = housing.residence ? context.homeDistance?.(actor, housing.residence) ?? Infinity : Infinity;
   const dialogue = dialogueView(life.dialogues, actor, nearbyResidents, at);
   const leisureSpot = context.leisurePosition?.(actor);
   const workDue = Math.max(routine.nextWorkAt, life.careers[actor]!.readyAt);
   const ordinary = nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity,
     delivery, housing, homeDistance, stall, shopping, storeOpening, nearbyResidents, marketWindow);
+  const mealInvite = routine.enabled && life.offers.find(offer => offer.to === actor && offer.status === 'pending'
+    && socialMeal(offer.verb) && at >= offer.createdAt + 1400 && canAccept(offer, context, life));
+  let dinnerReply: NextActivity | undefined;
+  if (mealInvite) {
+    const relation = bond(life, actor, mealInvite.from);
+    const tired = routine.energy <= REST_THRESHOLD;
+    const unavailable = tired || relation.tension >= 16 || hobbyMeetups.pending || hobby.socialStyle === 'solo';
+    dinnerReply = { label: unavailable ? '婉拒这次邀约' : '接受聚餐邀请',
+      reason: unavailable ? tired ? '需要休息' : '今天想留出自己的时间' : '手头有空，愿意一起吃饭',
+      command: { action: 'socialReply', offerId: mealInvite.id, decision: unavailable ? 'decline' : 'accept' } };
+  }
   const photoChoice = free && !hobby.busy && !hobbyMeetups.pending
     ? photoAlbum.reply ?? (hobby.auto && hobby.socialStyle !== 'solo' ? photoAlbum.offer : undefined)
     : undefined;
@@ -1429,7 +1537,7 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const idleActivity = at >= quietSince + IDLE_PAUSE_MS ? freeTime[0] : undefined;
   const workIn = Math.max(0, Math.ceil((workDue - at) / 1000));
   const outOfStock = Boolean(free && market.needsFood && market.affordableFoods.length && !market.tripFoods.length && !shopping);
-  const next = scheduled ?? (routine.enabled ? idleActivity ? {
+  const next = dinnerReply ?? scheduled ?? (routine.enabled ? idleActivity ? {
     ...idleActivity, reason: outOfStock ? '市集暂无可以买到的食物，先做别的事' : idleActivity.reason,
   } : {
     label: '歇一会儿', reason: outOfStock ? '市集暂无可以买到的食物，等库存变化再安排' : workIn ? '距下次可出勤约 ' + workIn + ' 秒，稍后再看看附近' : '稍后再看看附近',
@@ -1438,11 +1546,13 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
     neighbors: neighborsOf(life.neighborhood, actor, context.peers),
-    goal: goalView(life.goals, actor, housing.lease?.homeId), hobby, hobbyMeetups, gatherings, photoAlbum, homePhoto,
+    dining: { order: life.dining?.[actor], menu: mealId.options.map(id => ({ id, ...MEALS[id],
+      available: free && !life.dining?.[actor] && balanceOf(life, actor) >= MEALS[id].price })) },
+    goal: goalView(life.goals, actor, housing.residence), hobby, hobbyMeetups, gatherings, photoAlbum, homePhoto,
     welcome: welcome && { ...welcome, next: wishNext }, tradeoff,
     leisure: openLeisure, market, delivery, housing, stall, storefronts, storeOpening, marketWindow, budget: { balance: balanceOf(life, actor) },
     routine: { ...routineView(routine, at), next },
     socialMemories: life.socialMemories?.[actor] ?? [],
-    inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context) })),
+    inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context, life) })),
     outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
 }
