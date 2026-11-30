@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { isLegacyResident, SHARED_PILOT_MAX_TURNS, SHARED_PILOT_PLACE_IDS, SHARED_PILOT_SPEECH_LIMIT, sharedPilotSpeechSchema, sharedPilotSurveyIntentSchema,
   type SharedPilotMoveRequest, type SharedPilotSocialRequest, type SharedPilotSurveyRequest } from '@agent-republic/domain';
 import { SharedPilotError, type SharedPilotStore } from './shared-pilot-store';
+import { cityClockLabel } from './shared-pilot-clock';
 import { availableSurveyIntents, meetingActive, nextSpeaker } from './shared-pilot-social';
 import { surveyActive, SURVEY_CHECKPOINTS, SURVEY_OBSERVATION_MS } from './shared-pilot-survey';
 import { SHARED_CITY_PLACES as CITY_PLACES } from './city-movement';
@@ -527,7 +528,8 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
     if (!choices.some(choice => choice.id === 'wait')) choices.push({ id: 'wait', label: '晚些回应邀请' });
     const replies = observation.lifeSelf.inbox.flatMap(offer => (['accept', 'decline'] as const)
       .filter(decision => decision !== 'accept' || offer.canAccept).map(decision => ({
-        id: `life:reply:${offer.id}:${decision}`, label: `${decision === 'accept' ? '接受' : '婉拒'}${offer.from} 号的「${CITY_SOCIAL[offer.verb]}」`,
+        id: `life:reply:${offer.id}:${decision}`, label: `${decision === 'accept' ? '接受' : '婉拒'}${offer.from} 号的「${CITY_SOCIAL[offer.verb]}」`
+          + (offer.bill === undefined ? '' : ` · 对方支付 ${offer.bill} 券`),
         command: { action: 'socialReply' as const, requestId: randomUUID(), offerId: offer.id, decision },
       })));
     return [...replies, ...choices];
@@ -559,6 +561,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
   const lake = latestResidentActivity(observation.fishing.visits, observation.viewerResidentId)?.lake;
   const data = {
     resident: observation.viewerResidentId,
+    cityTime: cityClockLabel(observation.serverTime),
     role,
     profiles: observation.profiles,
     residents: observation.residents.map(({ residentId, place, movement }) => ({ residentId, place, destination: movement?.destination.place, moving: movement?.status === 'walking' })),

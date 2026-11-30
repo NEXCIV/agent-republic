@@ -1,5 +1,6 @@
 import { SHARED_PILOT_PROVENANCE, sharedPilotMoveRequestSchema, type SharedPilotPlaceId, type SharedPilotResidentId } from '@agent-republic/domain';
 import { z } from 'zod';
+import { CITY_HOUR_MS, nextCityWorkDay, nextCityWorkStart, shortLifeFixture } from './shared-pilot-clock';
 import { SHARED_SIMULATION_RESIDENT_IDS } from './shared-pilot-city-npc';
 import { dialogueKey, dialogueView, peerTalkSchema, recordTalk, settlePlans, type CityDialogues } from './shared-pilot-dialogue';
 import { SHARED_CITY_PLACES as CITY_PLACES, type CityDestination } from './city-movement';
@@ -13,8 +14,8 @@ import { ENERGY_CHANGE, FIRST_SHIFT_DELAY_MS, HUNGER_THRESHOLD, hungerAt, needsM
 import { alternateFood, endMarketVisit, marketActions, marketDemand, marketOccupied, marketView, MARKET_WAIT_MS, waitAtMarket,
   type MarketVisits } from './shared-pilot-market';
 import { deliveryOpen, DELIVERY_ENERGY, DELIVERY_PAY, PICKUP_WINDOW_MS, supplyActions, supplyOrders, supplyView, type SupplyDeliveries } from './shared-pilot-supply';
-import { mealId, MEALS, socialMeal, type DiningTrip, type MealId, type MealOrder } from './shared-pilot-dining';
-import { chooseLeaseRenewal, residenceAt, HOME_REST_MS, HOMES, housingActions, housingView, RENT_PERIOD_MS,
+import { mealId, mealPrice, MEALS, socialMeal, type DiningTrip, type MealId, type MealOrder } from './shared-pilot-dining';
+import { chooseLeaseRenewal, dailyRent, residenceAt, HOME_REST_MS, HOMES, housingActions, housingView, rentPeriodMs,
   type HomeId, type HousingLedger } from './shared-pilot-housing';
 import { activeStalls, breakfastActions, chooseStall, closeStall, findStall, publicStall, recordStallCustomer,
   STALL_COST, STALL_LABELS, stallActive, stallsBusyUntil, stallView, startStall, type ActiveStall, type BreakfastMarket, type StallSite } from './shared-pilot-breakfast';
@@ -25,11 +26,13 @@ import { accessiblePhoto, applyPhotoAction, homePhotoAction, photoActions, photo
 import { wantsCompany, welcomeOuting, type WelcomeWish } from './shared-pilot-welcome';
 import { applyGathering, gatheringActions, gatheringDemand, gatheringOptions, publicGatherings, type Gatherings } from './shared-pilot-gatherings';
 import { encounterLabel, neighborPair, neighborView, neighborsOf, type Neighborhood } from './shared-pilot-neighbors';
-import { goalView, MAX_RENT_RESERVE, newGoalRecord, recordSharedRun, setLifeGoal, type LifeGoalsLedger } from './shared-pilot-goals';
+import { goalView, maxRentReserve, newGoalRecord, recordSharedRun, setLifeGoal, type LifeGoalsLedger } from './shared-pilot-goals';
 
 export const STARTER_TICKETS = 12;
-export const SHIFT_WAGE = 6;
+export const SHIFT_WAGE = 30;
+const LEGACY_SHIFT_WAGE = 6;
 export const WORK_BONUS = 2;
+const SHIFT_DURATION_MS = 8 * CITY_HOUR_MS;
 export const MARKET_TRAINING_SHIFTS = 2;
 const JOB_REVIEW_DELAY_MS = 120_000;
 
@@ -44,7 +47,7 @@ export const CITY_JOBS = {
 } as const;
 export const CITY_SOCIAL = {
   greet: '打招呼', coffee: '请喝咖啡', gift: '送城市明信片', invite: '约在咖啡街见面',
-  treat: '请吃街坊热餐 · 双人 ' + MEALS.lunch.price * 2 + ' 券', date: '邀约晚餐 · 双人 ' + MEALS.supper.price * 2 + ' 券',
+  treat: '请吃街坊热餐', date: '邀约晚餐',
   help: '请帮忙巡查', disagree: '表达不满', apologize: '道歉',
 } as const;
 
@@ -84,7 +87,7 @@ export type LifeAction = z.infer<typeof lifeActionSchema>;
 export type LifeIntent<T = LifeAction> = T extends LifeAction ? Omit<T, 'requestId'> : never;
 export type JobId = z.infer<typeof jobSchema>;
 type SocialVerb = z.infer<typeof verbSchema>;
-type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; recorded: boolean; nextStep: number; tasksDone?: string[]; marketDuties?: 2 };
+type Shift = { jobId: JobId; arrivesAt: number; endsAt: number; wage?: number; recorded: boolean; nextStep: number; tasksDone?: string[]; marketDuties?: 2 };
 type JobCommutes = Partial<Record<JobId, number>>;
 type Career = {
   jobId?: JobId; experience: Partial<Record<JobId, number>>; performance: Partial<Record<JobId, number>>;
@@ -92,7 +95,7 @@ type Career = {
 };
 type Relationship = { familiarity: number; trust: number; tension: number };
 type OfferStatus = 'pending' | 'declined' | 'expired' | 'accepted' | 'meeting';
-type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number;
+type Offer = { id: string; from: Resident; to: Resident; verb: SocialVerb; createdAt: number; deadline: number; bill?: number;
   status: OfferStatus; group?: number; meetAt?: number; trips?: { host: DiningTrip; guest: DiningTrip } };
 type SocialMemory = { offerId: string; peer: Resident; happenedAt: number; kind: 'outing'; place: 'cafe'; occasion?: 'treat' | 'date' };
 type LifeEvent = { id: string; residentId: Resident; target?: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string;
@@ -139,15 +142,34 @@ const SOCIAL_WAIT = 60_000;
 const PLAYER_INVITE_WAIT = 24 * 60 * 60_000;
 const SHIFT_BREAK = 35_000;
 const LEAVE_MS = 90_000;
+const MARKET_RETRY_WINDOW_MS = 360_000;
+const DINNER_INVITE_COOLDOWN_MS = 360_000;
 const isDirect = (verb: SocialVerb) => verb === 'greet' || verb === 'disagree';
 const otherResident = (actor: Resident): Resident => actor === '01' ? '02' : '01';
 
 const isOuting = (verb: SocialVerb) => verb === 'invite' || Boolean(socialMeal(verb));
 
+function newSocialBill(verb: SocialVerb) {
+  const meal = socialMeal(verb);
+  return meal ? 2 * mealPrice(meal) : undefined;
+}
+
+function quotedSocialBill(offer: Offer) {
+  return offer.bill ?? (offer.verb === 'date' ? 12 : newSocialBill(offer.verb));
+}
+
+function workStart(at: number, readyAt: number) {
+  return shortLifeFixture() ? Math.max(at, readyAt) : nextCityWorkStart(at, readyAt);
+}
+
+function leaveIssue(career: Career, at: number, free: boolean) {
+  if (!free) return '请先完成当前活动。';
+  if (shortLifeFixture() ? at < career.readyAt - SHIFT_BREAK : workStart(at, career.readyAt) > at) return '当前没有可请假的班次。';
+}
+
 function canAccept(offer: Offer, context: LifeContext, life: LifeState) {
   if (!context.free[offer.to]) return false;
-  const meal = socialMeal(offer.verb);
-  if (meal && balanceOf(life, offer.from) < 2 * MEALS[meal].price) return false;
+  if (balanceOf(life, offer.from) < (quotedSocialBill(offer) ?? 0)) return false;
   if (isOuting(offer.verb)) return context.free[offer.from] && context.meetingGroup !== undefined;
   const pair = context.pair(offer.from, offer.to);
   if (offer.verb === 'coffee') return pair.near && pair.atCafe;
@@ -341,7 +363,7 @@ function settleBreakfastStall(life: LifeState, market: BreakfastMarket, stall: A
   if (!stall.deferredRevenue || !report.revenue) return;
   const goal = life.goals?.[stall.seller];
   const saved = goal?.current === 'rent' && !goal.rent.paid
-    ? Math.min(MAX_RENT_RESERVE - goal.rent.reserved, Math.max(0, report.balance)) : 0;
+    ? Math.min(maxRentReserve() - goal.rent.reserved, Math.max(0, report.balance)) : 0;
   if (goal) goal.rent.reserved += saved;
   const proceeds = report.revenue - saved;
   (life.tickets ??= {})[stall.seller] = balanceOf(life, stall.seller) + proceeds;
@@ -362,7 +384,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
   for (const who of Object.keys(life.dining ?? {}) as Resident[]) {
     const order = life.dining![who]!;
     if (at < order.arrivesAt) continue;
-    const price = MEALS[order.meal].price;
+    const price = order.price ?? (order.meal === 'supper' ? 6 : mealPrice(order.meal));
     if (tripArrival?.(who, order.tripId) === order.arrivesAt && balanceOf(life, who) >= price) {
       serveMeal(life, who, order.meal, order.arrivesAt, price);
     } else recordRoutine(residentRoutine(life, who), order.arrivesAt, '用餐取消 · 未扣券');
@@ -446,10 +468,10 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     }
     career.experience[shift.jobId] = (career.experience[shift.jobId] ?? 0) + 1;
     career.performance[shift.jobId] = (career.performance[shift.jobId] ?? 0) + tasks;
-    career.readyAt = shift.endsAt + SHIFT_BREAK;
+    career.readyAt = Math.max(career.readyAt, shift.endsAt + (shortLifeFixture() ? SHIFT_BREAK : 0));
     const routine = residentRoutine(life, id);
-    routine.nextWorkAt = shift.endsAt + SHIFT_INTERVAL_MS;
-    const wage = SHIFT_WAGE + (tasks > 0 ? WORK_BONUS : 0);
+    routine.nextWorkAt = shortLifeFixture() ? shift.endsAt + SHIFT_INTERVAL_MS : workStart(shift.endsAt, career.readyAt);
+    const wage = (shift.wage ?? LEGACY_SHIFT_WAGE) + (tasks > 0 ? WORK_BONUS : 0);
     (life.tickets ??= {})[id] = balanceOf(life, id) + wage;
     payPublicWage?.(wage);
     recordRoutine(routine, shift.endsAt, '结束' + CITY_JOBS[shift.jobId].title + '的班次', {
@@ -467,7 +489,7 @@ export function advanceLife(life: LifeState, at: number, arrival: Parameters<typ
     const occasion = offer.verb === 'date' ? '在咖啡街约会' : '在咖啡街一起吃饭';
     if (meal) {
       const trips = offer.trips;
-      const bill = MEALS[meal].price * 2;
+      const bill = quotedSocialBill(offer)!;
       if (!trips || tripArrival?.(offer.from, trips.host.tripId) !== trips.host.arrivesAt
         || tripArrival?.(offer.to, trips.guest.tripId) !== trips.guest.arrivesAt || balanceOf(life, offer.from) < bill) {
         offer.status = 'expired';
@@ -506,8 +528,7 @@ function socialIssue(life: LifeState, actor: Resident, peer: Resident, verb: Soc
   const pair = context.pair(actor, peer);
   if (!context.free[actor] || (isDirect(verb) && !context.free[peer])) return '居民正在忙，等空下来再互动。';
   if (!isOuting(verb) && !pair.near) return '两位居民需要先到附近。';
-  const meal = socialMeal(verb);
-  if (meal && balanceOf(life, actor) < 2 * MEALS[meal].price) return '生活券不足以支付两人餐费。';
+  if (balanceOf(life, actor) < (newSocialBill(verb) ?? 0)) return '生活券不足以支付两人餐费。';
   if (verb === 'coffee' && !pair.atCafe) return '到咖啡街可以请对方喝咖啡。';
   if (verb === 'help' && !pair.helpAvailable) return '现场没有可领取的巡查。';
   if (verb === 'apologize' && bond(life, actor, peer).tension <= 0) return '目前没有需要道歉的冲突。';
@@ -545,6 +566,7 @@ function commuteOptions(life: LifeState, actor: Resident, at: number, context: L
 export function lifeOptions(life: LifeState, actor: Resident, at: number, context: LifeContext, input?: WorkplaceInput) {
   const career = life.careers[actor]!;
   const shift = career.shift;
+  const nextShiftAt = workStart(at, career.readyAt);
   const work = shift && at >= shift.arrivesAt && at < shift.endsAt;
   const steps = work ? ([0, 1] as const).slice(0, CITY_JOBS[shift.jobId].tasks.length).map(step => ({
     label: CITY_JOBS[shift.jobId].tasks[step]!, command: { action: 'workStep' as const, step },
@@ -554,8 +576,8 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
     ...availableWork(life, shift, at, input).map(({ task, label }) => ({ label, command: { action: 'workShift' as const, task } })),
     ...(steps ?? []),
   ] : (career.jobId ? [
-    { label: '去上班', command: { action: 'startShift' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt ? '还没到下一班。' : undefined },
-    { label: '请假', command: { action: 'takeJobLeave' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < career.readyAt - SHIFT_BREAK ? '已经请假。' : undefined },
+    { label: '去上班', command: { action: 'startShift' }, reason: !context.free[actor] ? '请先完成当前活动。' : at < nextShiftAt ? '还没到下一班。' : undefined },
+    { label: '请假', command: { action: 'takeJobLeave' }, reason: leaveIssue(career, at, Boolean(context.free[actor])) },
     { label: '辞职', command: { action: 'quitJob' }, reason: activeShift(life, actor, at) ? '请先结束当班工作。' : undefined },
   ] : jobSchema.options.map(jobId => ({ label: `应聘${CITY_JOBS[jobId].title}`, command: { action: 'applyJob', jobId } })));
   if (career.jobId) for (const jobId of jobSchema.options) {
@@ -563,7 +585,8 @@ export function lifeOptions(life: LifeState, actor: Resident, at: number, contex
       label: '转任' + CITY_JOBS[jobId].title, command: { action: 'switchJob', jobId }, reason: transferIssue(life, actor, jobId, at, context),
     });
   }
-  const socialActions = context.peers.filter(peer => peer !== actor).flatMap(peer => verbSchema.options.map(verb => ({ label: CITY_SOCIAL[verb], command: { action: 'socialOffer' as const, verb, target: peer },
+  const socialActions = context.peers.filter(peer => peer !== actor).flatMap(peer => verbSchema.options.map(verb => ({
+    label: CITY_SOCIAL[verb] + (socialMeal(verb) ? ' · 双人 ' + newSocialBill(verb) + ' 券' : ''), command: { action: 'socialOffer' as const, verb, target: peer },
     reason: socialIssue(life, actor, peer, verb, at, context) })));
   return { careerActions, socialActions, careerDevelopment: {
     marketShifts: marketTraining(career), currentMarketDuties: shift?.marketDuties ?? 1,
@@ -749,9 +772,10 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     }
     case 'orderMeal': {
       const meal = MEALS[action.meal];
+      const price = mealPrice(action.meal);
       if (!context.free[actor] || life.dining?.[actor]) throw new LifeActionError('BUSY', '请先完成当前安排。');
-      if (balanceOf(life, actor) < meal.price) throw new LifeActionError('CONFLICT', '生活券不足。');
-      (life.dining ??= {})[actor] = { ...effects.mealTrip('去咖啡街吃' + meal.label), meal: action.meal };
+      if (balanceOf(life, actor) < price) throw new LifeActionError('CONFLICT', '生活券不足。');
+      (life.dining ??= {})[actor] = { ...effects.mealTrip('去咖啡街吃' + meal.label), meal: action.meal, price };
       break;
     }
     case 'buyHome':
@@ -783,7 +807,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       delete housing.occupiedOwned;
       housing.lease = { homeId: action.homeId,
         rentedAt: current ? selection.lease!.rentedAt : at,
-        paidThrough: (current ? selection.lease!.paidThrough : at) + RENT_PERIOD_MS };
+        paidThrough: (current ? selection.lease!.paidThrough : at) + rentPeriodMs() };
       const goal = life.goals?.[actor];
       if (goal?.current === 'rent' && !goal.rent.paid && goal.rent.reserved >= option.rent) {
         const released = goal.rent.reserved - option.rent;
@@ -971,7 +995,7 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (career.jobId) throw new LifeActionError('CONFLICT', '请先辞去当前职业。');
       career.jobId = action.jobId;
       career.jobChangedAt = at;
-      career.readyAt = at;
+      career.readyAt = shortLifeFixture() ? at : Math.max(at, career.readyAt);
       recordRoutine(residentRoutine(life, actor), at, '入职 · ' + CITY_JOBS[action.jobId].title, { reason });
       log(life, { ...baseEvent, kind: 'JOB_HIRED', text: `${actor} 号入职${CITY_JOBS[action.jobId].title}。` });
       break;
@@ -989,10 +1013,16 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
     }
     case 'startShift': {
       if (!context.free[actor]) throw new LifeActionError('BUSY', '请先完成当前活动。');
-      if (!career.jobId || at < career.readyAt) throw new LifeActionError('CONFLICT', '暂无可开始的班次。');
+      if (!career.jobId || workStart(at, career.readyAt) > at) throw new LifeActionError('CONFLICT', '暂无可开始的班次。');
       const arrivesAt = effects.start(career.jobId);
-      career.shift = { jobId: career.jobId, arrivesAt, endsAt: arrivesAt + CITY_JOBS[career.jobId].duration, recorded: false, nextStep: 0,
+      const short = shortLifeFixture();
+      const endsAt = arrivesAt + (short ? CITY_JOBS[career.jobId].duration : SHIFT_DURATION_MS);
+      career.shift = { jobId: career.jobId, arrivesAt, endsAt, wage: short ? LEGACY_SHIFT_WAGE : SHIFT_WAGE, recorded: false, nextStep: 0,
         marketDuties: career.jobId === 'market' && marketTraining(career) >= MARKET_TRAINING_SHIFTS ? 2 : undefined };
+      if (!short) {
+        career.readyAt = nextCityWorkDay(at);
+        residentRoutine(life, actor).nextWorkAt = workStart(endsAt, career.readyAt);
+      }
       recordRoutine(residentRoutine(life, actor), at, '出发上班 · ' + CITY_JOBS[career.jobId].title, { reason });
       break;
     }
@@ -1030,11 +1060,12 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
       if (activeShift(life, actor, at)) throw new LifeActionError('BUSY', '请先结束当前班次。');
       if (!career.jobId) throw new LifeActionError('CONFLICT', '居民当前没有工作。');
       const quit = action.action === 'quitJob';
-      if (!quit && (!context.free[actor] || at < career.readyAt - SHIFT_BREAK)) throw new LifeActionError('CONFLICT', '当前无法请假。');
+      const issue = !quit && leaveIssue(career, at, Boolean(context.free[actor]));
+      if (issue) throw new LifeActionError('CONFLICT', issue);
       log(life, { ...baseEvent, kind: quit ? 'JOB_LEFT' : 'JOB_LEAVE', text: quit
         ? `${actor} 号辞去了${CITY_JOBS[career.jobId].title}。` : `${actor} 号请假，推迟了下一班。` });
       if (quit) delete career.jobId;
-      else career.readyAt = at + LEAVE_MS;
+      else career.readyAt = shortLifeFixture() ? at + LEAVE_MS : nextCityWorkDay(at);
       break;
     }
     case 'peerTalk': {
@@ -1070,7 +1101,8 @@ export function performLife(life: LifeState, actor: Resident, action: LifeAction
         log(life, { ...baseEvent, target: peer, verb: action.verb, kind: 'SOCIAL_LOCAL', text: `${actor} 号向 ${peer} 号${CITY_SOCIAL[action.verb]}。` });
       } else {
         const wait = isOuting(action.verb) && pair.playerPair ? PLAYER_INVITE_WAIT : SOCIAL_WAIT;
-        const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending', createdAt: at, deadline: at + wait };
+        const offer: Offer = { id: effects.newId(), from: actor, to: peer, verb: action.verb, status: 'pending',
+          createdAt: at, deadline: at + wait, bill: newSocialBill(action.verb) };
         const firstFinished = life.offers.findIndex(entry => entry.status !== 'pending' && entry.status !== 'meeting');
         if (life.offers.length >= 24 && firstFinished >= 0) life.offers.splice(firstFinished, 1);
         life.offers.push(offer);
@@ -1112,7 +1144,7 @@ export function lifeProjection(life: LifeState, at: number) {
   const career = (id: Resident) => {
     const { jobId, readyAt, shift, experience, performance } = life.careers[id]!;
     const xp = jobId ? experience[jobId] ?? 0 : 0;
-    return { jobId, readyAt, experience: xp, completedTasks: jobId ? performance[jobId] ?? 0 : 0, rank: jobId ? ranked(xp) : undefined,
+    return { jobId, readyAt: workStart(at, readyAt), experience: xp, completedTasks: jobId ? performance[jobId] ?? 0 : 0, rank: jobId ? ranked(xp) : undefined,
       shift: shift && { jobId: shift.jobId, arrivesAt: shift.arrivesAt, endsAt: shift.endsAt,
         tasksDone: shift.nextStep + (shift.tasksDone?.length ?? 0),
         stage: at < shift.arrivesAt ? 'travelling' as const : at < shift.endsAt ? 'working' as const : 'completed' as const } };
@@ -1256,6 +1288,10 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   const routine = routineOf(life.routines, actor);
   if (!routine.enabled) return;
   const career = life.careers[actor]!;
+  if (!shortLifeFixture() && !free) {
+    const renewal = chooseLeaseRenewal(housing, balanceOf(life, actor), at);
+    if (renewal && renewal.command.homeId === housing.residence) return renewal;
+  }
   const siteLabel = STALL_LABELS[stall.active?.site ?? 'market'];
   if (stall.active?.cover?.helper === actor) {
     return { label: stall.active.cover.stage === 'travelling' ? '前往' + siteLabel + '代班' : '正在代班，结束后领取工钱' };
@@ -1350,9 +1386,9 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
         command: { action: 'goToMarket', item } };
     }
   }
-  const awaitingStock = market.visit?.unfilled && at < (market.visit.endedAt ?? 0) + RENT_PERIOD_MS;
+  const awaitingStock = market.visit?.unfilled && at < (market.visit.endedAt ?? 0) + MARKET_RETRY_WINDOW_MS;
   if (!upcomingMeetup && !awaitingStock && hungerAt(routine.hungerClock, at) >= 80 && wallet >= MEALS.snack.price) {
-    const meal = wallet >= MEALS.lunch.price + (housing.lease ? HOMES[housing.lease.homeId].rent : 0) ? 'lunch' : 'snack';
+    const meal = wallet >= MEALS.lunch.price + (housing.lease ? dailyRent(housing.lease.homeId) : 0) ? 'lunch' : 'snack';
     return { label: '去咖啡街吃' + MEALS[meal].label, reason: '现在很饿，选一份付得起的餐食', command: { action: 'orderMeal', meal } };
   }
   if (homeRest) return homeRest;
@@ -1401,7 +1437,7 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
       return { ...errand, reason: requested ? '居民需要' + MARKET_ITEMS[errand.command.item].label + '，市集后仓缺货' : '市集后仓缺货，送货可以赚生活券' };
     }
   }
-  if (at >= routine.nextWorkAt && at >= career.readyAt) {
+  if (at >= routine.nextWorkAt && (!career.jobId || workStart(at, career.readyAt) <= at)) {
     const jobId = hobby.preference === 'photo' ? 'pier' : hobby.preference === 'run' ? 'market' : 'cafe';
     if (career.jobId) {
       const transfer = !hungry && considerJobChange(career, at, options, jobId);
@@ -1417,8 +1453,8 @@ function nextRoutineActivity(life: LifeState, actor: Resident, at: number, free:
   const leisure = autonomousInterest(hobby, meetups, at, false);
   if (leisure) return leisure;
   if (!hungry && hobby.socialStyle !== 'solo') {
-    if (hobby.socialStyle === 'social' && wallet >= MEALS.supper.price * 2 + HOMES[targetHome].rent + MEALS.lunch.price
-      && !life.offers.some(offer => offer.from === actor && socialMeal(offer.verb) && at - offer.createdAt < RENT_PERIOD_MS)) {
+    if (hobby.socialStyle === 'social' && wallet >= mealPrice('supper') * 2 + dailyRent(targetHome) + MEALS.lunch.price
+      && !life.offers.some(offer => offer.from === actor && socialMeal(offer.verb) && at - offer.createdAt < DINNER_INVITE_COOLDOWN_MS)) {
       const invite = options.socialActions.find(({ command, reason }) => {
         if (reason || !nearbyResidents.includes(command.target)) return false;
         const relation = bond(life, actor, command.target);
@@ -1479,7 +1515,8 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
   const homeDistance = housing.residence ? context.homeDistance?.(actor, housing.residence) ?? Infinity : Infinity;
   const dialogue = dialogueView(life.dialogues, actor, nearbyResidents, at);
   const leisureSpot = context.leisurePosition?.(actor);
-  const workDue = Math.max(routine.nextWorkAt, life.careers[actor]!.readyAt);
+  const career = life.careers[actor]!;
+  const workDue = Math.max(routine.nextWorkAt, career.jobId ? workStart(at, career.readyAt) : career.readyAt);
   const ordinary = nextRoutineActivity(life, actor, at, free, options, hobby, hobbyMeetups, market, context.marketDistance?.(actor) ?? Infinity,
     delivery, housing, homeDistance, stall, shopping, storeOpening, nearbyResidents, marketWindow);
   const mealInvite = routine.enabled && life.offers.find(offer => offer.to === actor && offer.status === 'pending'
@@ -1546,13 +1583,14 @@ export function ownLife(life: LifeState, actor: Resident, at: number, context: L
     freeToTravel: free, experience: life.careers[actor]!.experience, relationship: bond(life, actor, otherResident(actor)),
     relationships: Object.fromEntries(context.peers.filter(peer => peer !== actor).map(peer => [peer, bond(life, actor, peer)])),
     neighbors: neighborsOf(life.neighborhood, actor, context.peers),
-    dining: { order: life.dining?.[actor], menu: mealId.options.map(id => ({ id, ...MEALS[id],
-      available: free && !life.dining?.[actor] && balanceOf(life, actor) >= MEALS[id].price })) },
+    dining: { order: life.dining?.[actor], menu: mealId.options.map(id => ({ id, ...MEALS[id], price: mealPrice(id),
+      available: free && !life.dining?.[actor] && balanceOf(life, actor) >= mealPrice(id) })) },
     goal: goalView(life.goals, actor, housing.residence), hobby, hobbyMeetups, gatherings, photoAlbum, homePhoto,
     welcome: welcome && { ...welcome, next: wishNext }, tradeoff,
     leisure: openLeisure, market, delivery, housing, stall, storefronts, storeOpening, marketWindow, budget: { balance: balanceOf(life, actor) },
     routine: { ...routineView(routine, at), next },
     socialMemories: life.socialMemories?.[actor] ?? [],
-    inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending').map(offer => ({ ...offer, canAccept: canAccept(offer, context, life) })),
-    outbox: life.offers.filter(offer => offer.from === actor).slice(-4) };
+    inbox: life.offers.filter(offer => offer.to === actor && offer.status === 'pending')
+      .map(offer => ({ ...offer, bill: quotedSocialBill(offer), canAccept: canAccept(offer, context, life) })),
+    outbox: life.offers.filter(offer => offer.from === actor).slice(-4).map(offer => ({ ...offer, bill: quotedSocialBill(offer) })) };
 }

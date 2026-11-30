@@ -7,7 +7,8 @@ import { CITY_JOBS, CITY_SOCIAL, MARKET_TRAINING_SHIFTS, SHIFT_WAGE, WORK_BONUS,
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_COST, STALL_LABELS, STALL_SITES, type StallSite } from '../../../lib/shared-pilot-breakfast';
 import { HUNGER_THRESHOLD, REST_THRESHOLD } from '../../../lib/shared-pilot-routine';
 import { COVER_SECONDS } from '../../../lib/shared-pilot-stall-cover';
-import { HOMES, RENT_PERIOD_MS } from '../../../lib/shared-pilot-housing';
+import { HOMES } from '../../../lib/shared-pilot-housing';
+import { cityClockLabel } from '../../../lib/shared-pilot-clock';
 import { MEALS, socialMeal } from '../../../lib/shared-pilot-dining';
 import { LIFE_GOALS, RUNS_WITH_BUDDY, type LifeGoal } from '../../../lib/shared-pilot-goals';
 import { DELIVERY_PAY } from '../../../lib/shared-pilot-supply';
@@ -63,7 +64,6 @@ export function useLifeAction(at: number, connected: boolean) {
 
 type ReturnWindow = { from: number; through: number };
 type ReturnCursor = { lastSeen: number; window?: ReturnWindow };
-const displayTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 export function useReturnWindow(residentKey: string, at: number) {
   const [window, setWindow] = useState<ReturnWindow>();
@@ -212,11 +212,10 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
   const { lease, rest, homes, options } = own.housing;
   const current = homes.find(home => home.current);
   const restOption = options.find(option => option.command.action === 'restAtHome');
-  const remaining = lease ? Math.ceil((lease.paidThrough - at) / 1000) : 0;
-
   return <div className={styles.housingPanel}>
-    {current ? <p>现住 {current.label} · {current.owned ? '自有住宅' : `租期剩 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒`}</p>
+    {current ? <p>现住 {current.label} · {current.owned ? '自有住宅' : lease && '到期 ' + cityClockLabel(lease.paidThrough)}</p>
       : <p>可用 {own.budget.balance} 张生活券 · 选择住处</p>}
+    <small>每期 1 个城市日（现实 4 小时），入住或续租时付款。</small>
     {rest && <p role="status">{at < rest.arrivesAt ? '正在回家' : '在家休息'} · 精力将在休息结束后恢复</p>}
     {own.homePhoto && <section className={styles.lifeCard} aria-label="家中的明信片">
       <strong>{HOBBY_PHOTO_SPOTS[own.homePhoto.site].label}</strong>
@@ -237,8 +236,8 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
         return <li key={home.id} className={styles.lifeCard}>
           <div className={styles.panelHead}><strong>{home.label}</strong>{home.current && <small>现住</small>}</div>
           <small>{home.tier} · 回家休息最多恢复 {home.recovery} 精力{home.id === 'skyline' && ' · 好心情'}</small>
-          <small>房租 {home.rent} 张 / {RENT_PERIOD_MS / 60_000} 分钟{home.commuteSeconds === undefined
-            ? ' · 入职后可比较通勤' : ' · 单程步行约 ' + home.commuteSeconds + ' 秒'}</small>
+          <small>{home.rent} 券 / 城市日 · {home.rent * 7} 券 / 城市周</small>
+          {home.commuteSeconds !== undefined && <small>单程步行约 {home.commuteSeconds} 秒</small>}
           {home.reason && <small>{home.reason}</small>}
           {option && own.goal.current === 'rent' && own.goal.rent.reserved >= home.rent &&
             <small>将用预留的经营盈利付租金</small>}
@@ -254,7 +253,7 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
         </li>;
       })}
     </ul>
-    {lease && <p>租期最后一分钟可续租。搬家会结束当前租约。</p>}
+    {lease && <p>到期前 1 个城市小时可续租。开启自主日程后，居民会按余额和安排决定是否续租。</p>}
     {feedback}
   </div>;
 }
@@ -262,7 +261,7 @@ export function HousingPanel({ own, at, connected, names }: LifeProps & { names:
 function RoutineEntries({ entries }: { entries: OwnLifeView['routine']['entries'] }) {
   return <ol className={styles.routineEntries}>
     {entries.slice(0, 8).map(entry => <li key={entry.id}>
-      <time dateTime={new Date(entry.at).toISOString()}>{displayTime.format(entry.at)}</time>
+      <time>{cityClockLabel(entry.at)}</time>
       <div>{entry.text}{entry.energyChange !== 0 && <span> · 精力 {entry.energyChange > 0 ? '+' : ''}{entry.energyChange}</span>}
         {Boolean(entry.hungerChange) && <span> · 饥饿 {entry.hungerChange}</span>}
         {Boolean(entry.ticketChange) && <span> · 生活券 {(entry.ticketChange ?? 0) > 0 ? '+' : ''}{entry.ticketChange}</span>}
@@ -290,6 +289,7 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
       <div className={styles.jobTitle}><CityGlyph name="career" /><strong>{CITY_JOBS[career.jobId].title}</strong></div>
       <small>{career.rank} · 已完成 {career.experience} 班 · {career.completedTasks} 项工作</small>
       <small>每班 {SHIFT_WAGE} 张生活券 · 完成当班工作另加 {WORK_BONUS} 张</small>
+      <small>周一至周五每天一班 · 8 个城市小时（现实 80 分钟）</small>
       {presentCommute !== undefined && <small>从住处步行单程约 {presentCommute} 秒</small>}
       {career.jobId === 'market' && (marketShifts >= MARKET_TRAINING_SHIFTS
         ? <small>已可在同一班次处理两类补货</small>
@@ -301,7 +301,8 @@ export function CareerPanel({ own, at, connected, career, workplace, onFollow }:
         {shift.jobId === 'cafe' && !own.careerActions.some(option => option.command.action === 'workShift') && <small>有新订单时可以接手制作。</small>}
         {shift.jobId === 'market' && currentMarketDuties > 1 && <small>本班可补 {currentMarketDuties} 类商品</small>}
       </>}
-      {!working && !travelling && career.readyAt > at && <small>下一班还有 {Math.ceil((career.readyAt - at) / 1000)} 秒</small>}
+      {(working || travelling) && <small>预计 {cityClockLabel(shift.endsAt)} 下班</small>}
+      {!working && !travelling && career.readyAt > at && <small>{cityClockLabel(career.readyAt)} 起可上班</small>}
       {(working || travelling) && onFollow && <button type="button" onClick={onFollow}>跟看工作</button>}
       <div className={styles.lifeButtons}>
         {own.careerActions.filter(option => option.command.action !== 'switchJob').map(option => <button type="button" key={option.label} disabled={locked || Boolean(option.reason)}
@@ -682,7 +683,7 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
       <strong>居民回忆</strong>
       <p>在咖啡街和{names[lastMemory.peer] ?? lastMemory.peer}{lastMemory.occasion === 'date' ? '共进了约会晚餐'
         : lastMemory.occasion === 'treat' ? '一起吃了热餐' : '见了面'}。</p>
-      <time dateTime={new Date(lastMemory.happenedAt).toISOString()}>{new Date(lastMemory.happenedAt).toLocaleString('zh-CN')}</time>
+      <time>{cityClockLabel(lastMemory.happenedAt)}</time>
     </div>}
     {lines.length > 0 && <div className={styles.lifeCard}>
       <strong>最近交谈</strong>
@@ -694,7 +695,7 @@ export function ResidentSocialPanel({ own, at, connected, names, peer, inboxOnly
     </div>)}
     {own.inbox.filter(offer => !peer || offer.from === peer).map(offer => <div key={offer.id} className={styles.lifeCard}>
       <strong>{names[offer.from] ?? offer.from}发来「{CITY_SOCIAL[offer.verb]}」</strong>
-      {socialMeal(offer.verb) && <small>由对方请客 · 双方到咖啡街用餐后结账</small>}
+      {offer.bill !== undefined && <small>餐费 {offer.bill} 券，由对方支付。两人到场用餐后结账。</small>}
       <small>还可回应 {replyTime(offer.deadline, at)}{!offer.canAccept && ' · 在相关地点空闲时可接受'}</small>
       <div className={styles.lifeButtons}>
         <button type="button" disabled={locked || !offer.canAccept} onClick={() => void submit({ action: 'socialReply', offerId: offer.id, decision: 'accept' }, '已接受。')}>接受</button>

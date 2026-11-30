@@ -43,6 +43,7 @@ import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
 import { CAFE_OWNER, CITY_NPCS, PIER_FISHER, SHARED_SIMULATION_RESIDENT_IDS, cityNpc } from './shared-pilot-city-npc';
 import { EXCHANGE_SQL, EXCHANGE_TABLES, ExchangeBook, ExchangeConflict, type ExchangeAction } from './shared-pilot-exchange';
 import type { ExchangeMarket } from './shared-pilot-exchange-market';
+import { cityClockLabel } from './shared-pilot-clock';
 
 // E3-05 local simulation store, separate from the official WorldFrame and wallet APIs.
 const APPLICATION_ID = 0x4e585350; // NXSP
@@ -1991,7 +1992,7 @@ export class SharedPilotStore {
       }
       const life = social.life ?? emptyLife();
       return {
-        mode: 'DEMO' as const, provenance: SHARED_PILOT_PROVENANCE, viewerResidentId, serverTime: at, profiles,
+        mode: 'DEMO' as const, provenance: SHARED_PILOT_PROVENANCE, viewerResidentId, serverTime: at, cityTime: cityClockLabel(at), profiles,
         revision: events.at(-1)?.id ?? '0', residents, events,
         cafe,
         fishing,

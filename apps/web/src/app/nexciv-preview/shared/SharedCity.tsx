@@ -37,6 +37,7 @@ import { ResidentPortrait } from './ResidentPortrait';
 import { ResidentReturn } from './ResidentReturn';
 import { GatheringPanel } from './GatheringPanel';
 import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
+import { cityClockLabel } from '../../../lib/shared-pilot-clock';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
@@ -45,9 +46,6 @@ type SharedCitySnapshot = SharedPilotView & { ownResidentId: ResidentId | null; 
 const names: Record<ResidentId, string> = { '01': '城市居民', '02': '建设工人' };
 
 const endpoint = '/api/nexciv-preview/shared';
-const cityClock = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', weekday: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
 const shortcuts = [
   { panel: 'career', icon: 'career', label: '职业', ownerOnly: true },
   { panel: 'routine', icon: 'calendar', label: '日程', ownerOnly: true },
@@ -495,7 +493,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
       {live3d && <p id="shared-camera-controls" className={base.srOnly}>点街区定位，滚轮缩放，左键拖动旋转，右键拖动平移。键盘可用方向键和 + / −。</p>}
       <div className={styles.worldClock} role="group" aria-label="城市时间">
         <CityGlyph name="clock" />
-        {snapshot ? <time dateTime={new Date(snapshot.serverTime).toISOString()} title="城市时间 · UTC+8">{cityClock.format(snapshot.serverTime)}</time> : <span>时间同步中</span>}
+        {snapshot ? <time title="现实 4 小时等于城市 1 天">城市 {snapshot.cityTime}</time> : <span>时间同步中</span>}
       </div>
       <nav className={styles.shortcuts} aria-label="城市快捷操作">
         {shortcuts.filter(item => !item.ownerOnly || lifeProps).map(({ panel: target, icon, label }) =>
@@ -614,7 +612,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
         <div className={styles.panelHead}><h3>最近发生</h3><small>{snapshot ? `事件 #${Number(snapshot.revision) + (social?.revision ?? 0) + (survey?.revision ?? 0)}` : '等待连接'}</small></div>
         {events.length ? <ol className={styles.activityList}>{events.map((event) => <li key={event.id}><i data-resident={event.residentId} />
           <div>{cityNpcNames(event.text)}</div>
-          <time dateTime={new Date(event.happenedAt).toISOString()}>{new Date(event.happenedAt).toLocaleTimeString('zh-CN', { hour12: false })}</time>
+          <time>{cityClockLabel(event.happenedAt)}</time>
         </li>)}</ol> : <p>等待居民首次行动。所有位置和事件都来自同一个服务端存档。</p>}
         <div className={styles.journalFooter}>{snapshot?.running === false ? '本轮规则活动暂未继续' : '链下规则模拟 · 非链上交易'} {live3d && fps > 0 && <span>{fps} FPS</span>}</div>
       </HudPanel>

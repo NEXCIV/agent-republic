@@ -1,10 +1,11 @@
 import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
+import { CITY_DAY_MS, CITY_HOUR_MS, shortLifeFixture } from './shared-pilot-clock';
 
 export const HOMES = {
-  garden: { label: '东区花园住宅', tier: '花园单间', rent: 3, price: 6_000, recovery: 65 },
-  north: { label: '北岸公寓', tier: '舒适一居', rent: 5, price: 18_000, recovery: 78 },
-  skyline: { label: '东区景观公馆', tier: '景观套房', rent: 9, price: 60_000, recovery: 90 },
+  garden: { label: '东区花园住宅', tier: '花园单间', rent: 5, price: 6_000, recovery: 65 },
+  north: { label: '北岸公寓', tier: '舒适一居', rent: 15, price: 18_000, recovery: 78 },
+  skyline: { label: '东区景观公馆', tier: '景观套房', rent: 60, price: 60_000, recovery: 90 },
 } as const;
 const homeId = z.enum(['garden', 'north', 'skyline']);
 export type HomeId = z.infer<typeof homeId>;
@@ -16,8 +17,10 @@ export const housingActions = [
   z.object({ action: z.literal('restAtHome'), requestId }).strict(),
 ] as const;
 type HousingCommand = { action: 'rentHome' | 'buyHome' | 'moveHome'; homeId: HomeId } | { action: 'restAtHome' };
-export const RENT_PERIOD_MS = 360_000;
-export const RENEW_EARLY_MS = 60_000;
+export const rentPeriodMs = () => shortLifeFixture() ? 360_000 : CITY_DAY_MS;
+export const rentRenewWindowMs = () => shortLifeFixture() ? 60_000 : CITY_HOUR_MS;
+const shortRents = { garden: 3, north: 5, skyline: 9 };
+export const dailyRent = (id: HomeId) => shortLifeFixture() ? shortRents[id] : HOMES[id].rent;
 export const HOME_REST_MS = 12_000;
 export type Lease = { homeId: HomeId; rentedAt: number; paidThrough: number };
 type HomeRest = { homeId: HomeId; tripId: string; arrivesAt: number; endsAt: number };
@@ -35,15 +38,17 @@ export function housingView(state: HousingState | undefined, at: number, balance
   const residence = residenceAt(state, at);
   const options: { label: string; command: HousingCommand }[] = [];
   const homes = homeId.options.map(id => {
-    const { label, rent, price } = HOMES[id];
+    const { label, price } = HOMES[id];
+    const rent = dailyRent(id);
     const current = residence === id;
     const owned = state?.owned?.includes(id) ?? false;
-    const reason = !free ? '请先完成当前安排。' : owned ? '已购入' : Math.max(balance, reservedRent) < rent ? '生活券不足。'
-      : current && lease && lease.paidThrough - at > RENEW_EARLY_MS ? '租期最后一分钟可以续租。' : undefined;
+    const reason = !free && !(current && lease && !shortLifeFixture()) ? '请先完成当前安排。' : owned ? '已购入'
+      : Math.max(balance, reservedRent) < rent ? '生活券不足。'
+      : current && lease && lease.paidThrough - at > rentRenewWindowMs() ? '临近到期时可以续租。' : undefined;
     if (!reason) options.push({ label: (current ? '续租' : residence ? '搬到' : '入住') + label, command: { action: 'rentHome', homeId: id } });
     if (free && !owned && balance >= price) options.push({ label: '全款买入' + label + ' · ' + price + ' 券', command: { action: 'buyHome', homeId: id } });
     if (free && owned && !current) options.push({ label: '搬回' + label, command: { action: 'moveHome', homeId: id } });
-    return { id, ...HOMES[id], owned, current, commuteSeconds: commute(id), reason };
+    return { id, ...HOMES[id], rent, owned, current, commuteSeconds: commute(id), reason };
   });
   if (residence && free && energy < 100 && (!lease || lease.paidThrough - at >= HOME_REST_MS)) {
     options.push({ label: '回家休息', command: { action: 'restAtHome' } });
@@ -52,7 +57,7 @@ export function housingView(state: HousingState | undefined, at: number, balance
 }
 
 export function chooseLeaseRenewal(view: ReturnType<typeof housingView>, balance: number, at: number) {
-  if (!view.lease || view.lease.paidThrough - at > RENEW_EARLY_MS) return;
+  if (!view.lease || view.lease.paidThrough - at > rentRenewWindowMs()) return;
   const current = view.homes.find(home => home.current)!;
   const canPay = (home: typeof current) => !home.reason && balance >= home.rent + 4;
   const commuteAndRent = (home: typeof current) => (home.commuteSeconds ?? 0) + home.rent * 4;

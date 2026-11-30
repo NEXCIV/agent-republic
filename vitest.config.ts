@@ -24,6 +24,7 @@ export default defineConfig({
     ),
   },
   test: {
+    env: { NEXCIV_TEST_SHORT_LIFE: '1' },
     include: [
       'packages/*/test/**/*.test.ts',
       'apps/*/test/**/*.test.ts',

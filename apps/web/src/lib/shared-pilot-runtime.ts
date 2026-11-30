@@ -559,10 +559,10 @@ export class SharedPilotRuntime {
   }
 
   snapshot() {
-    const { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life } = this.observeConnection(this.connections[0]!);
+    const { mode, provenance, serverTime, cityTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life } = this.observeConnection(this.connections[0]!);
     const external = this.externallyControlled(profiles);
     const autonomous = this.store.autonomousResidents();
-    return { mode, provenance, serverTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life,
+    return { mode, provenance, serverTime, cityTime, revision, residents, events, social, survey, profiles, cafe, works, fishing, bench, council, theatre, exploration, life,
       engines: this.connections.map(({ residentId }) => {
         const run = this.modelRuns.get(residentId);
         if (!run?.active && fishing.visits.some(visit => visit.residentId === residentId && visit.driver === 'rules' && visit.stage !== 'completed')) {

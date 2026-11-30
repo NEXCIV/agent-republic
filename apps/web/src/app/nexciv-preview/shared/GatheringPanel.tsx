@@ -8,7 +8,7 @@ import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { useLifeAction, type OwnLifeView } from './CityLifePanel';
 import styles from './shared.module.css';
 
-const cityTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' });
+import { cityClockLabel } from '../../../lib/shared-pilot-clock';
 const labels = { scheduled: '待开始', active: '进行中', ended: '已停办' };
 
 export function GatheringPanel({ life, own, names, at, connected }: {
@@ -32,7 +32,7 @@ export function GatheringPanel({ life, own, names, at, connected }: {
       return <article className={styles.lifeCard} key={group.id}>
         <div className={styles.panelHead}><strong>{OUTINGS[group.outing].label}</strong><small>{labels[group.status]}</small></div>
         <small>{CITY_PLACES[group.place]} · {names[group.organizer] ?? group.organizer}组织 · 每 {group.every} 分钟</small>
-        {group.status !== 'ended' && <p>第 {group.round} 场 · {cityTime.format(group.startsAt)}{group.postponed && ' · 本场已改期'}</p>}
+        {group.status !== 'ended' && <p>第 {group.round} 场 · {cityClockLabel(group.startsAt)}{group.postponed && ' · 本场已改期'}</p>}
         {group.previousOrganizer && <small>原由{names[group.previousOrganizer] ?? group.previousOrganizer}组织</small>}
         <small>已办 {group.held} 场{group.status !== 'ended' && ' · 报名 ' + group.registered + ' 人 · 到场 ' + group.attended + ' 人'}</small>
         {group.last && <small>{group.last.outcome === 'held' ? '上场实际参加 ' + group.last.attended + ' 人' : '上场未能成行'}</small>}

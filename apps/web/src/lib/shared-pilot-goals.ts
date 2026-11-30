@@ -1,6 +1,6 @@
 import { sharedPilotMoveRequestSchema, type SharedPilotResidentId as Resident } from '@agent-republic/domain';
 import { z } from 'zod';
-import { HOMES, type HomeId } from './shared-pilot-housing';
+import { dailyRent, type HomeId } from './shared-pilot-housing';
 
 export const LIFE_GOALS = {
   none: '暂不设目标',
@@ -9,7 +9,7 @@ export const LIFE_GOALS = {
   runningBuddy: '找到固定跑友',
 } as const;
 export const RUNS_WITH_BUDDY = 2;
-export const MAX_RENT_RESERVE = Math.max(...Object.values(HOMES).map(home => home.rent));
+export const maxRentReserve = () => dailyRent('skyline');
 
 const goalSchema = z.enum(['none', 'rent', 'runningBuddy', 'firstHome']);
 export type LifeGoal = z.infer<typeof goalSchema>;
@@ -29,7 +29,7 @@ export function newGoalRecord(): GoalRecord {
 }
 
 export function goalView(ledger: LifeGoalsLedger | undefined, actor: Resident, homeId: HomeId = 'garden') {
-  return { ...(ledger?.[actor] ?? newGoalRecord()), requiredRent: HOMES[homeId].rent };
+  return { ...(ledger?.[actor] ?? newGoalRecord()), requiredRent: dailyRent(homeId) };
 }
 
 export function recordSharedRun(ledger: LifeGoalsLedger | undefined, actor: Resident, peer: Resident, at: number) {

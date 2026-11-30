@@ -1,8 +1,8 @@
 import type { SharedPilotResidentId as Resident } from '@agent-republic/domain';
+import { CITY_MINUTE_MS, shortLifeFixture } from './shared-pilot-clock';
 
 export const HUNGER_THRESHOLD = 55;
 const HUNGER_START = 15;
-const HUNGER_STEP_MS = 10_000;
 const MOOD_DURATION_MS = 150_000;
 
 type HungerClock = { at: number; value: number };
@@ -44,7 +44,8 @@ export function seedHunger(routine: Routine, at: number) {
 }
 
 export function hungerAt(clock: HungerClock | undefined, at: number) {
-  return clock ? Math.min(100, clock.value + Math.floor(Math.max(0, at - clock.at) / HUNGER_STEP_MS)) : HUNGER_START;
+  const step = CITY_MINUTE_MS * (shortLifeFixture() ? 1 : 10);
+  return clock ? Math.min(100, clock.value + Math.floor(Math.max(0, at - clock.at) / step)) : HUNGER_START;
 }
 
 export function needsMeal(routine: Routine, at: number) {
