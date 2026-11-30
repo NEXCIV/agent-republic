@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
 import type { SharedPilotResidentId } from '@agent-republic/domain';
 import { CITY_JOBS, CITY_SOCIAL, MARKET_TRAINING_SHIFTS, SHIFT_WAGE, WORK_BONUS, type LifeIntent, type ownLife } from '../../../lib/shared-pilot-life';
 import { BREAKFAST_MINUTES, BREAKFAST_PRICES, STALL_COST, STALL_LABELS, STALL_SITES, type StallSite } from '../../../lib/shared-pilot-breakfast';
@@ -13,6 +14,7 @@ import { MARKET_ITEMS, type MarketFood } from '../../../lib/shared-pilot-workpla
 import { LAKE_ZONES } from '../../../lib/north-lake';
 import { CITY_PLACES } from '../../../lib/city-movement';
 import { encounterLabel } from '../../../lib/shared-pilot-neighbors';
+import { HOBBY_PHOTO_SPOTS } from '../../../lib/shared-pilot-hobby-routes';
 import type { SharedPilotView } from '../../../lib/shared-pilot-runtime';
 import { CityGlyph } from '../CityGlyph';
 import styles from './shared.module.css';
@@ -62,7 +64,7 @@ type ReturnWindow = { from: number; through: number };
 type ReturnCursor = { lastSeen: number; window?: ReturnWindow };
 const displayTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-function useReturnWindow(residentKey: string, at: number) {
+export function useReturnWindow(residentKey: string, at: number) {
   const [window, setWindow] = useState<ReturnWindow>();
   const cursor = useRef<ReturnCursor | undefined>(undefined);
   const returning = useRef(true);
@@ -200,7 +202,7 @@ function GoalProgress({ own, names, usesRules }: { own: OwnLifeView; names: Reco
   return null;
 }
 
-export function HousingPanel({ own, at, connected }: LifeProps) {
+export function HousingPanel({ own, at, connected, names }: LifeProps & { names: Record<string, string> }) {
   const { locked, submit, feedback } = useLifeAction(at, connected);
   const { lease, rest, homes, options } = own.housing;
   const current = homes.find(home => home.current);
@@ -211,6 +213,14 @@ export function HousingPanel({ own, at, connected }: LifeProps) {
     {current ? <p>现住 {current.label} · 剩 {Math.floor(remaining / 60)} 分 {remaining % 60} 秒</p>
       : <p>选一处住址租住。上班路程按实际步行路线估算。</p>}
     {rest && <p role="status">{at < rest.arrivesAt ? '正在回家' : '在家休息'} · 精力将在休息结束后恢复</p>}
+    {own.homePhoto && <section className={styles.lifeCard} aria-label="家中的明信片">
+      <strong>{HOBBY_PHOTO_SPOTS[own.homePhoto.site].label}</strong>
+      <small>家中的明信片 · 作者 {names[own.homePhoto.author]}</small>
+      <details className={styles.postcard}><summary>查看展示的明信片</summary>
+        <Image unoptimized width={640} height={360} src={'/nexciv-walk/postcards/' + own.homePhoto.site + '.webp'} alt="家中展示的城市明信片" />
+      </details>
+      <button type="button" disabled={locked} onClick={() => void submit({ action: 'setHomePhoto', photoId: null }, '已从住处取下。')}>取下展示</button>
+    </section>}
     {restOption && <div className={styles.cameraActions}>
       <button type="button" disabled={locked} onClick={() => void submit(restOption.command, '已安排回家休息。')}>{restOption.label}</button>
     </div>}

@@ -35,6 +35,7 @@ import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, selectSocialStyle, updateHobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
+import { settleWelcome, wantsCompany, wishInterest } from './shared-pilot-welcome';
 import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
 import { HOBBY_GUIDE_ORIGIN } from './shared-pilot-hobby-routes';
@@ -555,7 +556,9 @@ export class SharedPilotStore {
       social.encounters[residentId] = 0;
       const life = social.life ??= emptyLife();
       registerLifeResident(life, residentId, at);
-      if (details.hobby) selectInterest(life.hobbies ??= emptyHobbies(), residentId, details.hobby, true);
+      if (details.wish) (life.welcomes ??= {})[residentId] = { wish: details.wish, at };
+      const hobby = details.hobby ?? (details.wish && (wishInterest(details.wish) ?? (wantsCompany(details.wish) ? 'photo' : undefined)));
+      if (hobby) selectInterest(life.hobbies ??= emptyHobbies(), residentId, hobby, true);
       if (details.socialStyle) selectSocialStyle(life.hobbies ??= emptyHobbies(), residentId, details.socialStyle);
       if (isLegacyResident(residentId)) life.relationships[residentId] = { familiarity: 0, trust: 0, tension: 0 };
       if (life.socialMemories) delete life.socialMemories[residentId];
@@ -690,6 +693,7 @@ export class SharedPilotStore {
     }, (who, record) => {
       const routine = residentRoutine(life, who);
       recordRoutine(routine, record.completedAt, '完成活动 · ' + record.label, { energyChange: ENERGY_CHANGE[record.hobby] });
+      settleWelcome(life.welcomes?.[who], record);
       setMood(routine, record.completedAt, 'pleased', record.hobby === 'run' ? '刚完成一段跑步' : '刚拍下满意的照片');
     })) this.saveSocial(social);
     this.assignWorksBriefs(at);
@@ -1553,8 +1557,9 @@ export class SharedPilotStore {
       const social = this.readSocial();
       const survey = this.readSurvey();
       const request = parsed.data;
-      if ((request.action === 'setRoutine' || request.action === 'setStallAuto' || request.action === 'setSocialStyle' || request.action === 'setLifeGoal') && !profileResidents) {
-        throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以更改自主安排。');
+      if ((request.action === 'setRoutine' || request.action === 'setStallAuto' || request.action === 'setSocialStyle'
+        || request.action === 'setLifeGoal' || request.action === 'setHomePhoto') && !profileResidents) {
+        throw new SharedPilotError('AUTH_REQUIRED', '只有居民所属玩家可以修改这些设置。');
       }
       if (this.findReceipt(actor, request.requestId) || social.requests[actor]?.[request.requestId] || survey.requests[actor]?.[request.requestId]) {
         throw new SharedPilotError('CONFLICT', '请求编号已用于另一项城市活动。');

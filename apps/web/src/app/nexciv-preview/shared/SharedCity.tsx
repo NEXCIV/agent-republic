@@ -31,6 +31,8 @@ import { STALL_LABELS } from '../../../lib/shared-pilot-breakfast';
 import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
 import { ResidentPortrait } from './ResidentPortrait';
+import { ResidentReturn } from './ResidentReturn';
+import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
@@ -142,6 +144,11 @@ export function SharedCity({ children }: { children: ReactNode }) {
     setPanel(target);
     setSelection(null);
     world.current?.select(null);
+  }
+
+  function openAlbum(trigger: HTMLButtonElement) {
+    if (panel !== 'hobbies') togglePanel('hobbies', trigger);
+    setAlbumFocus(value => value + 1);
   }
 
   useEffect(() => {
@@ -283,6 +290,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
   const ownPhotoPlan = lifeProps?.own.hobbyMeetups.plans.find(plan =>
     plan.outing.endsWith('-photo') && (plan.status === 'invited' || plan.status === 'agreed' || plan.status === 'active'));
   const newestPhotoGift = lifeProps?.own.photoAlbum.received[0];
+  const welcome = lifeProps?.own.welcome;
+  const tradeoff = lifeProps?.own.tradeoff;
   const ownCareer = ownResident && snapshot?.life.careers[ownResident];
   const ownProfile = ownResident && snapshot?.profiles.find(profile => profile.residentId === ownResident);
   const ownEngine = ownResident && snapshot?.engines.find(engine => engine.residentId === ownResident);
@@ -339,7 +348,7 @@ export function SharedCity({ children }: { children: ReactNode }) {
           const storefront = snapshot && Object.values(snapshot.life.storefronts).find(shop => shop?.operator === id && shop.status === 'open');
           const hobby = snapshot?.life.hobbies.activities.find(activity => activity.residentId === id);
           const hobbyStatus = hobby?.stage === 'inviting' ? '等待阿榆回复' : hobby?.stage === 'travelling' ? `前往${hobby.label}`
-            : hobby?.stage === 'active' ? (hobby.hobby === 'run' ? '在中央广场跑步' : `正在取景 · ${hobby.label}`) : undefined;
+            : hobby?.stage === 'active' ? `${hobby.hobby === 'run' ? '正在跑步' : '正在取景'} · ${hobby.label}` : undefined;
           const audience = id === '01' || id === '02' ? snapshot?.theatre.residents[id] : undefined;
           const theatreStatus = audience?.status === 'waiting' ? '在剧场入口等候'
             : audience?.status === 'entering' ? '走向剧场观众席' : audience?.status === 'seated' ? '正在剧场观演'
@@ -393,15 +402,30 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : progressWindow && (moving || hobby?.stage === 'active') && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
             {id === ownResident && lifeProps && <>
+              {welcome && <details className={styles.lifeMeta} open={!welcome.result ? true : undefined}>
+                <summary>入城愿望{welcome.result && ' · 已迈出第一步'}</summary>
+                <p>「{welcome.wish}」</p>
+                {welcome.result && <button type="button" onClick={event => {
+                  if (welcome.result?.hobby === 'photo') openAlbum(event.currentTarget);
+                  else if (panel !== 'hobbies') togglePanel('hobbies', event.currentTarget);
+                }}>查看成果 · {welcome.result.label}</button>}
+                {welcome.next && <p>想去做 · {welcome.next.label}</p>}
+              </details>}
+              {ownProfile && <ResidentReturn key={id} actor={id} residentKey={[id, ownProfile.name, ownProfile.avatar].join(':')}
+                own={lifeProps.own} at={lifeProps.at} names={residentNames} onAlbum={openAlbum}
+                onHobbies={trigger => { if (panel !== 'hobbies') togglePanel('hobbies', trigger); }}
+                onResident={peer => inspect({ kind: 'resident', id: peer })} />}
+              {tradeoff && <div className={styles.lifeCard}>
+                <strong>值班和邀约撞期</strong>
+                <small>{residentNames[tradeoff.peer]}想约去{OUTINGS[tradeoff.outing].label}，这班约 {Math.ceil((tradeoff.shiftEnd - lifeProps.at) / 1000)} 秒后结束。</small>
+                <button type="button" onClick={event => { if (panel !== 'notes') togglePanel('notes', event.currentTarget); }}>给 Agent 一个建议</button>
+              </div>}
               {photoPeer && ownPhotoPlan?.status === 'invited' && <p className={styles.lifeMeta}>
                 {ownPhotoPlan.replyFrom === id ? '约拍待回应 · ' + residentNames[photoPeer] : '等' + residentNames[photoPeer] + '回复约拍'}
               </p>}
               {lifeProps.own.routine.next?.command?.action === 'startHobby' && lifeProps.own.routine.next.command.hobby === 'photo'
                 && <p className={styles.lifeMeta}>{lifeProps.own.routine.next.label} · {lifeProps.own.routine.next.reason}</p>}
-              {newestPhotoGift && <button type="button" className={styles.modelActivity} onClick={event => {
-                if (panel !== 'hobbies') togglePanel('hobbies', event.currentTarget);
-                setAlbumFocus(value => value + 1);
-              }}>
+              {newestPhotoGift && <button type="button" className={styles.modelActivity} onClick={event => openAlbum(event.currentTarget)}>
                 {residentNames[newestPhotoGift.author]}送来的明信片{newestPhotoGift.gift?.status === 'offered' ? ' · 待回应' : ''}
               </button>}
               <ResidentVitals own={lifeProps.own} />
@@ -467,15 +491,17 @@ export function SharedCity({ children }: { children: ReactNode }) {
         </HudPanel>
         <HudPanel id="notes" title="给我的 Agent 递纸条" open={panel === 'notes'} onClose={closeExplorer}>
           <PlayerNotes notes={snapshot?.ownNotes ?? []} connected={status === 'live'}
+            shiftConflict={Boolean(tradeoff)}
             routineRules={Boolean(ownEngine && ownEngine.driver === 'RULES' && lifeProps.own.routine.enabled)} />
         </HudPanel>
         <HudPanel id="hobbies" title="兴趣与活动" open={panel === 'hobbies'} onClose={closeExplorer}>
           <HobbyPanel hobby={lifeProps.own.hobby} meetups={lifeProps.own.hobbyMeetups} album={lifeProps.own.photoAlbum} albumFocus={albumFocus}
+            canDisplay={Boolean(lifeProps.own.housing.lease)} homePhotoId={lifeProps.own.homePhoto?.id}
             actor={ownResident} names={residentNames} at={lifeProps.at} connected={lifeProps.connected}
             onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} onResident={id => inspect({ kind: 'resident', id })} />
         </HudPanel>
         <HudPanel id="housing" title="我的住处" open={panel === 'housing'} onClose={closeExplorer}>
-          <HousingPanel {...lifeProps} />
+          <HousingPanel {...lifeProps} names={residentNames} />
         </HudPanel>
       </>}
       {catchDisplay && <LakeCatchDialog key={catchDisplay.id} reward={catchDisplay.reward} onClose={() => setCatchDisplay(null)} />}

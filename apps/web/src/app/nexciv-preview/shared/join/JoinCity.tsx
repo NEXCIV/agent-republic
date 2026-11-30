@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useContext, useEffect, useRef, useState, type FormEvent } from 'react';
 import { HOBBY_SOCIAL_STYLES, SHARED_AVATARS, SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, type HobbySocialStyle, type SharedPilotAvatar, type SharedPilotProfileView } from '@/lib/shared-pilot-profiles';
 import type { ModelRunView } from '@/lib/shared-pilot-model';
+import { WISH_LIMIT } from '@/lib/shared-pilot-welcome';
 import { AvatarPreview } from './AvatarPreview';
 import { ResidentPortrait } from '../ResidentPortrait';
 import { EntryCameraContext } from '../entry-camera';
@@ -36,6 +37,7 @@ export function JoinCity() {
   const [mode, setMode] = useState<ConnectionMode | null>(null);
   const [autoEnter, setAutoEnter] = useState<ConnectionMode | null>(null);
   const [name, setName] = useState('');
+  const [wish, setWish] = useState('');
   const [hobby, setHobby] = useState('');
   const [socialStyle, setSocialStyle] = useState<HobbySocialStyle>('flexible');
   const [avatar, setAvatar] = useState<SharedPilotAvatar>('citizen');
@@ -110,7 +112,7 @@ export function JoinCity() {
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(action === 'claim' ? { action, name, avatar, ...(hobby && { hobby }),
-          ...(socialStyle !== 'flexible' && { socialStyle }) }
+          ...(socialStyle !== 'flexible' && { socialStyle }), ...(wish.trim() && { wish: wish.trim() }) }
           : action === 'restore' ? { action, recoveryCode: returnInput.trim() }
             : action === 'startModel' ? { action, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() } : { action }),
       });
@@ -244,6 +246,10 @@ export function JoinCity() {
         <select value={hobby} disabled={pending} onChange={event => setHobby(event.target.value)}>
           <option value="">进城后再选</option><option value="photo">城市摄影</option><option value="run">城市跑步</option>
         </select>
+      </label>
+      <label className={styles.field}>入城愿望（选填）
+        <input name="wish" value={wish} maxLength={WISH_LIMIT} disabled={pending} onChange={event => setWish(event.target.value)}
+          placeholder="比如：想在湖边跑步，认识几位跑友" />
       </label>
       <label className={styles.field}>生活偏好
         <select aria-label="生活偏好" value={socialStyle} disabled={pending}

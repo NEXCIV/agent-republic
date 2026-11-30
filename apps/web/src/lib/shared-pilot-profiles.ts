@@ -24,7 +24,7 @@ export function isHobbySocialStyle(value: unknown): value is HobbySocialStyle {
   return typeof value === 'string' && Object.hasOwn(HOBBY_SOCIAL_STYLES, value);
 }
 
-export type SharedPilotProfileDraft = Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby; socialStyle?: HobbySocialStyle };
+export type SharedPilotProfileDraft = Pick<SharedPilotProfile, 'name' | 'avatar'> & { hobby?: Hobby; socialStyle?: HobbySocialStyle; wish?: string };
 export type SharedPilotProfileView = { profile: SharedPilotProfile | null; hasKey: boolean; hasRecovery?: boolean };
 
 export function latestResidentActivity<T extends { residentId: SharedPilotResidentId }>(entries: readonly T[], id: SharedPilotResidentId) {

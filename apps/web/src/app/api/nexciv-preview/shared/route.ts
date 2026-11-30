@@ -6,6 +6,7 @@ import { SharedPilotRuntime, type SharedAgentCommand } from '../../../../lib/sha
 import { SharedPilotError } from '../../../../lib/shared-pilot-store';
 import { SHARED_PILOT_NAME, SHARED_PILOT_RECOVERY_CODE, SHARED_PILOT_SECRET, SHARED_PILOT_SESSION_SECONDS,
   isHobbySocialStyle, isSharedPilotAvatar } from '../../../../lib/shared-pilot-profiles';
+import { welcomeWishSchema } from '../../../../lib/shared-pilot-welcome';
 import { parseModelConfig } from '../../../../lib/shared-pilot-model';
 import { cafeTalkSchema, drinkCoffeeSchema, orderCoffeeSchema } from '../../../../lib/shared-pilot-cafe';
 import { cancelWorksGoalSchema, inspectWorksSchema, surveyWorksSiteSchema, worksGoalActionSchema, worksTalkSchema } from '../../../../lib/shared-pilot-works';
@@ -21,7 +22,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Preserve running agents across development route recompilation. Bump when
 // the in-memory runtime contract changes.
-const PILOT_RUNTIME_VERSION = 42;
+const PILOT_RUNTIME_VERSION = 43;
 const state = globalThis as typeof globalThis & { nexcivSharedPilot?: { version: number; file: string; external: string; runtime: SharedPilotRuntime } };
 const loopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const profileCookie = 'nexciv_shared_profile';
@@ -178,12 +179,14 @@ async function changeProfile(request: NextRequest, file: string, config: NonNull
   if (body.action === 'claim') {
     const name = typeof body.name === 'string' ? body.name.normalize('NFC').trim() : '';
     const { avatar, hobby, socialStyle } = body;
+    const wish = welcomeWishSchema.optional().safeParse(body.wish);
+    if (!wish.success) return json({ error: '入城愿望最多 120 字，请写成一行。' }, 400);
     if (socialStyle !== undefined && !isHobbySocialStyle(socialStyle)) return json({ error: '生活偏好无效。' }, 400);
-    if (Object.keys(body).some(k => !['action','name','avatar','hobby','socialStyle'].includes(k)) ||
+    if (Object.keys(body).some(k => !['action','name','avatar','hobby','socialStyle','wish'].includes(k)) ||
       (hobby !== undefined && hobby !== 'photo' && hobby !== 'run') || !SHARED_PILOT_NAME.test(name) || !isSharedPilotAvatar(avatar)) {
       return json({ error: '请填写角色名并选择外观。' }, 400);
     }
-    const { session: claimedSession, ...view } = pilot.claimProfile({ name, avatar, hobby, socialStyle }, config.profileResidents, session);
+    const { session: claimedSession, ...view } = pilot.claimProfile({ name, avatar, hobby, socialStyle, wish: wish.data }, config.profileResidents, session);
     return withProfileCookie(request, json({ ...view, ...pilot.modelProfile(view.profile.residentId),
       mcpScript: path.resolve(process.cwd(), '../../scripts/nexciv-shared-mcp.mjs') }, 201), claimedSession);
   }

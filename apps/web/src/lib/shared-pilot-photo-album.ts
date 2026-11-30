@@ -17,7 +17,9 @@ export type CityPhoto = {
 };
 export type PhotoArchive = Record<string, CityPhoto>;
 
-const photoTicket = { requestId: sharedPilotMoveRequestSchema.shape.requestId, photoId: z.string().startsWith('photo-').max(96) };
+const photoId = z.string().startsWith('photo-').max(96);
+const photoTicket = { requestId: sharedPilotMoveRequestSchema.shape.requestId, photoId };
+export const homePhotoAction = z.object({ action: z.literal('setHomePhoto'), requestId: photoTicket.requestId, photoId: photoId.nullable() }).strict();
 export const photoActions = [
   z.object({ ...photoTicket, action: z.literal('offerPhoto') }).strict(),
   z.object({ ...photoTicket, action: z.literal('replyPhoto'), decision: z.enum(['accept', 'decline']) }).strict(),
@@ -25,6 +27,11 @@ export const photoActions = [
 type PhotoAction = z.infer<(typeof photoActions)[number]>;
 type WithoutId<T> = T extends PhotoAction ? Omit<T, 'requestId'> : never;
 type PhotoOption = { command: WithoutId<PhotoAction>; label: string; reason: string };
+
+export function accessiblePhoto(archive: PhotoArchive | undefined, actor: Resident, id: string | undefined) {
+  const photo = id && archive?.[id];
+  return photo && (photo.author === actor || (photo.peer === actor && photo.gift?.status === 'accepted')) ? photo : undefined;
+}
 
 export function applyPhotoAction(archive: PhotoArchive | undefined, actor: Resident, action: PhotoAction, at: number) {
   const photo = archive?.[action.photoId];

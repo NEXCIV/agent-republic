@@ -50,7 +50,8 @@ type HobbyProfile = {
   records: HobbyRecord[]; bond: Bond; lastReply?: Reply;
 };
 type HobbyEvent = { id: string; residentId: Resident; happenedAt: number; provenance: 'AI_SIMULATED'; text: string };
-export type HobbyState = { profiles: Partial<Record<Resident, HobbyProfile>>; events: HobbyEvent[]; photos?: PhotoArchive };
+export type HobbyState = { profiles: Partial<Record<Resident, HobbyProfile>>; events: HobbyEvent[]; photos?: PhotoArchive;
+  homePhotos?: Partial<Record<Resident, string>> };
 function progressOf(profile: HobbyProfile): Progress {
   if (profile.progress) return profile.progress;
   const progress: Progress = { photos: 0, runs: 0, metres: 0, sites: [], routes: [] };

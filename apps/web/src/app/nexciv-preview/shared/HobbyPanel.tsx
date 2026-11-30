@@ -12,6 +12,7 @@ import styles from './shared.module.css';
 
 type HobbyIntent = Omit<Extract<HobbyCommand, { action: 'setHobby' }>, 'requestId'> | OwnHobbyView['options'][number]['command'] | MeetupView['options'][number]['command']
   | PhotoAlbumView['options'][number]['command']
+  | { action: 'setHomePhoto'; photoId: string }
   | { action: 'setSocialStyle'; socialStyle: HobbySocialStyle };
 type HobbyKind = NonNullable<OwnHobbyView['preference']>;
 
@@ -28,9 +29,10 @@ function runSummary(metres?: number, durationMs?: number) {
 }
 
 const planStatus = { invited: '等待回应', agreed: '已约定', active: '正在同行', completed: '共同完成', declined: '已婉拒', missed: '已错过' };
-export function HobbyPanel({ hobby, meetups, album, albumFocus, names, actor, at, connected, onFollow, onResident }: {
+export function HobbyPanel({ hobby, meetups, album, albumFocus, canDisplay, homePhotoId, names, actor, at, connected, onFollow, onResident }: {
   hobby: OwnHobbyView; meetups: MeetupView; names: Record<string,string>; actor: SharedPilotResidentId; at: number; connected: boolean; onFollow?: () => void;
   album: PhotoAlbumView; albumFocus: number; onResident: (id: SharedPilotResidentId) => void;
+  canDisplay: boolean; homePhotoId?: string;
 }) {
   const [selected, setSelected] = useState('');
   const [showAllPhotos, setShowAllPhotos] = useState(false);
@@ -82,7 +84,7 @@ export function HobbyPanel({ hobby, meetups, album, albumFocus, names, actor, at
       }
       retry.current = null;
       setLastAcceptedAt(result.acceptedAt);
-      setMessage({ text: command.action === 'offerPhoto' ? '已送出作品，等待同伴回应。' :
+      setMessage({ text: command.action === 'setHomePhoto' ? '已放在我的住处。' : command.action === 'offerPhoto' ? '已送出作品，等待同伴回应。' :
         command.action === 'replyPhoto' ? (command.decision === 'accept' ? '作品已收入相册。' : '已婉拒这份作品。') :
         command.action === 'setSocialStyle' ? '生活偏好已保存。' : command.action === 'setHobby' ? '兴趣设置已保存。' : command.action === 'inviteHobby' || (command.action === 'startHobby' && command.withNpc)
         ? '已发出邀请。' : command.action === 'replyHobby' ? '已记录回应。' : '已安排活动。' });
@@ -193,6 +195,8 @@ export function HobbyPanel({ hobby, meetups, album, albumFocus, names, actor, at
             </button>)}
             {peer && reunion && <button type="button" title={reunion.reason} disabled={locked}
               onClick={() => void submit(reunion.command)}>再约{names[peer]} · {OUTINGS[reunion.command.outing].label}</button>}
+            {canDisplay && (mine || status === 'accepted') && <button type="button" disabled={locked || homePhotoId === photo.id}
+              onClick={() => void submit({ action: 'setHomePhoto', photoId: photo.id })}>{homePhotoId === photo.id ? '已展示在住处' : '留在我的住处'}</button>}
             {peer && <button type="button" onClick={() => onResident(peer)}>查看{names[peer]}</button>}
           </li>;
         })}

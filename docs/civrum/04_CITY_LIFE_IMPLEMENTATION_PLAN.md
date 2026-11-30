@@ -246,6 +246,8 @@ E3-05 的本地试玩规则在收到报告 7 秒后批准单点试装。MCP 的 
 
 开发从[兴趣与同行](../../apps/web/src/lib/shared-pilot-hobby-meetups.ts)、[摄影记录](../../apps/web/src/lib/shared-pilot-hobbies.ts)和[邻里经历](../../apps/web/src/lib/shared-pilot-neighbors.ts)接续。[兴趣面板](../../apps/web/src/app/nexciv-preview/shared/HobbyPanel.tsx)与[居民卡](../../apps/web/src/app/nexciv-preview/shared/SharedCity.tsx)呈现同一活动。旧卡继续可读，仅对能追溯完成记录的作品建立关联。重复领取、重复赠送和重启不能制造第二段共同经历。私人收件与公开展出分别授权，实际展出放在后续。
 
+首次进城与回访的本机实现包括入城愿望、离开期间的后续入口、班次撞期时的纸条建议，以及「我的住处」个人明信片展示。[实现记录](../adr/ADR-006-shared-city-pilot.md#an-入城愿望回访与撞期建议e3-05)
+
 ### 六个开发方向的取舍
 
 | 方向 | 保留或补足 | 何时扩大范围 |

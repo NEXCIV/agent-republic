@@ -34,6 +34,12 @@ export function ruleNoteReply(observation: Observation): ResolvePlayerNote | und
   if (isStatusQuestion(note.text)) return { ...base, decision: 'answered', reason: describeActivity(observation) };
 
   const words = noteWords(note.text).replace(/^(?:请你?|能不能|可以|建议你?|你)(?:先)?/, '');
+  if (observation.lifeSelf.tradeoff && /^(?:下班后再(?:赴约|见面)|先问能不能改约)$/.test(words)) {
+    const option = observation.lifeSelf.hobbyMeetups.options.find(choice => choice.command.action === 'replyHobby'
+      && choice.command.decision === 'later' && choice.preferred);
+    if (option) return { ...base, decision: 'adopted', reason: '手头还有班次，我先问对方下班后是否有空。',
+      activity: { ...option.command, requestId: randomUUID() } };
+  }
   const rest = /^(?:先|去)?(?:休息|歇)(?:一下|一会儿|一会|会儿)?(?:吧|吗)?$/.test(words);
   const walk = /^(?:先|去)?(?:逛逛|散步|走走|到处看看|看看附近|找点事做|自己安排)(?:吧|吗)?$/.test(words);
   const photo = /^(?:先|去)?(?:拍照|摄影|取景)(?:吧|吗)?$/.test(words);
