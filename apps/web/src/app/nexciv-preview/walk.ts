@@ -1434,7 +1434,7 @@ export function createWalk(host: HTMLDivElement, initialView: View, autoPlay: bo
         && activity.arrivesAt <= serverTime && serverTime < activity.endsAt) : undefined;
       const line = dialogue && mode === 'follow' ? { ...dialogue, key: `${meeting!.id}:${dialogue.happenedAt}` }
         : observation?.residentId && mode === 'follow' ? { residentId: observation.residentId, text: observation.text, key: observation.id }
-          : photography ? { residentId: photography.residentId, text: `${photography.peer || photography.npc ? '正在合拍' : '正在取景'} · ${photography.label}`, key: photography.id }
+          : photography ? { residentId: photography.residentId, text: `${photography.peer || photography.npc || photography.gathering ? '正在合拍' : '正在取景'} · ${photography.label}`, key: photography.id }
             : exploration ? { ...exploration, key: exploration.id } : undefined;
       const speaker = line && selectableActor(line.residentId)?.patrol.root;
       speech.visible = Boolean(line && speaker?.visible && (mode === 'follow' || mode === 'overview'));

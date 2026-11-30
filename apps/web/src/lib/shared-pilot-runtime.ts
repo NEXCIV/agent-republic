@@ -244,6 +244,13 @@ export class SharedPilotRuntime {
       case 'marketSupply':
       case 'setHobby':
       case 'inviteHobby':
+      case 'createGathering':
+      case 'joinGathering':
+      case 'leaveGathering':
+      case 'travelGathering':
+      case 'postponeGathering':
+      case 'takeOverGathering':
+      case 'endGathering':
       case 'replyHobby':
       case 'attendHobby':
       case 'offerPhoto':

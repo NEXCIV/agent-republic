@@ -35,6 +35,7 @@ import type { WorkplaceInput } from './shared-pilot-workplaces';
 import { advanceHobbies, emptyHobbies, hobbyOccupied, hobbyRunPosition, hobbyStartIssue, startHobbyJourney,
   selectInterest, selectSocialStyle, updateHobby, type HobbyDestination, type HobbyState } from './shared-pilot-hobbies';
 import { emptyMeetups, rememberEncounter } from './shared-pilot-hobby-meetups';
+import { advanceGatherings } from './shared-pilot-gatherings';
 import { settleWelcome, wantsCompany, wishInterest } from './shared-pilot-welcome';
 import { forgetNeighbors, recordEncounter, type EncounterPlace } from './shared-pilot-neighbors';
 import { advanceRests, ENERGY_CHANGE, recordRoutine, seedHunger, setMood } from './shared-pilot-routine';
@@ -682,8 +683,16 @@ export class SharedPilotStore {
     this.coffee.settle(at);
     this.fishing.settle(at);
     const life = social.life;
+    let gatheringsChanged = false;
+    if (life?.gatherings?.some(group => group.endedAt === undefined)) {
+      const context = this.lifeContext(at, social, survey);
+      gatheringsChanged = advanceGatherings(life.gatherings, life.hobbies ??= emptyHobbies(), at, (who, tripId) => {
+        const last = this.lastMove(who);
+        return last?.request_id === tripId ? last.completed_at ?? undefined : undefined;
+      }, who => Boolean(context.free[who]));
+    }
     const hobbies = life?.hobbies;
-    if (life && hobbies && advanceHobbies(hobbies, at, actor => Boolean(this.lifeContext(at, social, survey).free[actor]), activity => {
+    const hobbiesChanged = life && hobbies && advanceHobbies(hobbies, at, actor => Boolean(this.lifeContext(at, social, survey).free[actor]), activity => {
       try {
         return startHobbyJourney(activity, destination => this.beginHobbyMove(destination, at));
       } catch (error) {
@@ -695,7 +704,8 @@ export class SharedPilotStore {
       recordRoutine(routine, record.completedAt, '完成活动 · ' + record.label, { energyChange: ENERGY_CHANGE[record.hobby] });
       settleWelcome(life.welcomes?.[who], record);
       setMood(routine, record.completedAt, 'pleased', record.hobby === 'run' ? '刚完成一段跑步' : '刚拍下满意的照片');
-    })) this.saveSocial(social);
+    });
+    if (gatheringsChanged || hobbiesChanged) this.saveSocial(social);
     this.assignWorksBriefs(at);
     this.db.prepare(`UPDATE shared_pilot_works_goals SET closed_at=(
       SELECT completed_at + ? FROM shared_pilot_moves WHERE seq=inspection_seq
@@ -1459,6 +1469,7 @@ export class SharedPilotStore {
     const walking = new Set(residents.filter(row => row.moving).map(row => row.residentId));
     const marketPoint = CITY_MAP.places.find(place => place.id === 'market')?.position;
     return {
+      claimed: (who: SharedPilotResidentId) => profiles.has(who),
       leisurePosition: (who: SharedPilotResidentId) => {
         if (!profiles.has(who)) return;
         const move = this.lastMove(who);

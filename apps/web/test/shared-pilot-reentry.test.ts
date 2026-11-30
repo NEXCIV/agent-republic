@@ -129,6 +129,86 @@ sqliteTest('private arrival wishes lead to different feasible first activities a
   } finally { t.close(); }
 });
 
+sqliteTest('a public recurring gathering survives a change of host and only actual sessions change the stall offer', async () => {
+  const t = city();
+  try {
+    const host = await t.claim('小满', 'citizen');
+    const guest = await t.claim('小雨', 'builder');
+    const send = async (cookie: string, command: object) => {
+      const r = await t.change({ requestId: randomUUID(), ...command }, cookie);
+      expect(r.ok, await r.clone().text()).toBe(true);
+      return r.json();
+    };
+    const start = (await t.get()).serverTime;
+    const create = { action: 'createGathering', outing: 'plaza-photo', firstIn: 1, every: 3, requestId: randomUUID() };
+    expect((await t.change(create)).status).toBe(401);
+    expect((await t.change({ ...create, organizer: '02' }, host.cookie)).status).toBe(400);
+    const created = await send(host.cookie, create);
+    expect(await send(host.cookie, create)).toEqual(created);
+    const current = async () => (await t.get()).life.gatherings[0];
+    const first = await current();
+    expect(first).toMatchObject({ organizer: '01', registered: 1, attended: 0, held: 0 });
+    expect((await t.get()).life.gatheringDemand).toEqual([]);
+    const newcomer = await t.claim('阿晚', 'citizen');
+    const a = { gatheringId: first.id, round: first.round, revision: first.revision };
+    expect((await t.change({ requestId: randomUUID(), action: 'takeOverGathering', ...a }, newcomer.cookie)).status).toBe(409);
+    for (const c of [guest.cookie, newcomer.cookie]) await send(c, { action: 'joinGathering', ...a });
+    expect((await current()).attended).toBe(0);
+    for (const c of [host.cookie, guest.cookie, newcomer.cookie]) await send(c, { action: 'travelGathering', ...a });
+    const arriving = await t.get();
+    t.advanceTo(Math.max(start + 60_000, ...arriving.residents.map((r: { movement?: { arrivesAt: number } }) => r.movement?.arrivesAt ?? 0)) + 5_000);
+    await t.get();
+    t.restart();
+    const second = await current();
+    expect(second).toMatchObject({ organizer: '01', held: 1, last: { attended: 3, outcome: 'held' } });
+    const b = { gatheringId: first.id, round: second.round, revision: second.revision };
+    expect((await t.change({ requestId: randomUUID(), action: 'travelGathering', ...a }, guest.cookie)).status).toBe(409);
+    const branchAt = (await t.get()).serverTime;
+    t.restart();
+    const branch = readFileSync(t.file);
+    t.advanceTo(second.startsAt - 10_000);
+    await send(host.cookie, { action: 'applyJob', jobId: 'market' });
+    await send(host.cookie, { action: 'startShift' });
+    expect((await t.get(host.cookie)).ownLife.gatherings.suggested.command).toMatchObject({ action: 'postponeGathering' });
+    expect((await t.change({ requestId: randomUUID(), action: 'postponeGathering', ...b }, guest.cookie)).status).toBe(409);
+    await send(host.cookie, { action: 'postponeGathering', ...b });
+    expect(await current()).toMatchObject({ startsAt: second.startsAt + 60_000, postponed: true, revision: b.revision + 1 });
+    expect((await t.change({ requestId: randomUUID(), action: 'travelGathering', ...b }, guest.cookie)).status).toBe(409);
+    t.restart();
+    writeFileSync(t.file, branch);
+    t.advanceTo(branchAt);
+
+    t.advanceTo(second.startsAt - 25_000);
+    for (const c of [guest.cookie, newcomer.cookie]) await send(c, { action: 'travelGathering', ...b });
+    t.advanceTo(second.startsAt + 16_000);
+    await send(guest.cookie, { action: 'takeOverGathering', ...b });
+    t.advanceTo(second.startsAt + 36_000);
+    const third = await current();
+    expect(third).toMatchObject({ organizer: '02', held: 2, last: { attended: 2, outcome: 'held' } });
+    expect((await t.get()).life.gatheringDemand).toContainEqual(expect.objectContaining({ site: 'plaza', sessions: 2 }));
+    expect((await t.get(newcomer.cookie)).ownLife.photoAlbum.authored).toHaveLength(2);
+
+    const shopkeeper = await t.claim('小川', 'service');
+    await send(shopkeeper.cookie, { action: 'setStallAuto', enabled: true });
+    await send(shopkeeper.cookie, { action: 'setRoutine', enabled: true });
+    t.advanceTo(third.startsAt - 40_000);
+    const seller = (await t.get(shopkeeper.cookie)).ownLife;
+    expect(seller.routine.next).toMatchObject({
+      reason: expect.stringContaining('5 人次实际到场'),
+      command: expect.objectContaining({ action: 'openStall', site: 'plaza', minutes: 2 }),
+    });
+    t.tick();
+    const active = (await t.get()).life.storefronts.plaza;
+    expect(active).toMatchObject({ seller: 'P4' });
+    expect(active.closesAt).toBeGreaterThan(third.startsAt);
+    t.advanceTo(third.startsAt + 250_000);
+    await t.get();
+    await t.get();
+    expect(await current()).toMatchObject({ status: 'ended', held: 2 });
+    expect((await t.get()).life.gatheringDemand).toEqual([]);
+  } finally { t.close(); }
+});
+
 sqliteTest('two new residents independently choose a first photo site and running route', async () => {
   const t = city();
   try {

@@ -32,11 +32,12 @@ import { WorksBriefRecord, WorksSitePanel } from './WorksSitePanel';
 import { HobbyPanel } from './HobbyPanel';
 import { ResidentPortrait } from './ResidentPortrait';
 import { ResidentReturn } from './ResidentReturn';
+import { GatheringPanel } from './GatheringPanel';
 import { OUTINGS } from '../../../lib/shared-pilot-hobby-routes';
 
 type ResidentId = SharedPilotProfile['residentId'];
 type CameraView = 'overview' | 'self';
-type CityPanel = 'directory' | 'activity' | 'hobbies' | 'housing' | 'career' | 'routine' | 'notes';
+type CityPanel = 'directory' | 'activity' | 'hobbies' | 'gatherings' | 'housing' | 'career' | 'routine' | 'notes';
 type SharedCitySnapshot = SharedPilotView & { ownResidentId: ResidentId | null; ownModelRun: ModelRunView | null; ownNotes: PlayerNoteView[]; ownLife: OwnLifeView | null };
 const names: Record<ResidentId, string> = { '01': '城市居民', '02': '建设工人' };
 
@@ -49,6 +50,7 @@ const shortcuts = [
   { panel: 'routine', icon: 'calendar', label: '日程', ownerOnly: true },
   { panel: 'directory', icon: 'places', label: '地点与居民', ownerOnly: false },
   { panel: 'hobbies', icon: 'camera', label: '兴趣与活动', ownerOnly: true },
+  { panel: 'gatherings', icon: 'calendar', label: '街区活动', ownerOnly: false },
   { panel: 'housing', icon: 'home', label: '我的住处', ownerOnly: true },
   { panel: 'activity', icon: 'pulse', label: '动态', ownerOnly: false },
 ] as const;
@@ -402,6 +404,8 @@ export function SharedCity({ children }: { children: ReactNode }) {
               : progressWindow && (moving || hobby?.stage === 'active') && <div className={styles.progress}><progress aria-label={`${id} 号${hobby ? '兴趣活动' : '行程'}进度`} max={100} value={progress} /><span>{progress}%</span></div>}
             {reports[id]?.status === 'unavailable' && <small>角色模型未载入，行动记录仍可查看。</small>}
             {id === ownResident && lifeProps && <>
+              {snapshot?.life.gatherings.some(group => group.status !== 'ended' && group.place === resident?.place)
+                && <button type="button" className={styles.modelActivity} onClick={event => togglePanel('gatherings', event.currentTarget)}>附近有定期活动</button>}
               {welcome && <details className={styles.lifeMeta} open={!welcome.result ? true : undefined}>
                 <summary>入城愿望{welcome.result && ' · 已迈出第一步'}</summary>
                 <p>「{welcome.wish}」</p>
@@ -481,6 +485,9 @@ export function SharedCity({ children }: { children: ReactNode }) {
         {lifeProps && selectedResident && ownResident && selectedResident !== ownResident && <ResidentSocialPanel
           key={selectedResident} {...lifeProps} names={residentNames} peer={selectedResident} />}
       </CityExplorer>
+      {snapshot && <HudPanel id="gatherings" title="街区活动" open={panel === 'gatherings'} onClose={closeExplorer}>
+        <GatheringPanel life={snapshot.life} own={lifeProps?.own} names={residentNames} at={snapshot.serverTime} connected={status === 'live'} />
+      </HudPanel>}
       {lifeProps && ownResident && <>
         <HudPanel id="career" title="职业" open={panel === 'career'} onClose={closeExplorer}>
           {ownCareer && <CareerPanel {...lifeProps} career={ownCareer} onFollow={canFollowOwn ? () => followOwn(ownResident) : undefined} />}

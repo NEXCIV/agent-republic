@@ -22,7 +22,7 @@ import styles from './shared.module.css';
 export type OwnLifeView = ReturnType<typeof ownLife>;
 type LifeProps = { own: OwnLifeView; at: number; connected: boolean };
 
-function useLifeAction(at: number, connected: boolean) {
+export function useLifeAction(at: number, connected: boolean) {
   const sending = useRef(false);
   const retry = useRef<{ key: string; id: string } | null>(null);
   const [pending, setPending] = useState(false);

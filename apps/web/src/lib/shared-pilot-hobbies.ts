@@ -20,14 +20,14 @@ type Resident = SharedPilotResidentId;
 type Start = Omit<Extract<HobbyCommand, { action: 'startHobby' }>, 'requestId'>;
 type HobbyRecord = {
   id: string; hobby: Hobby; label: string; completedAt: number; metres?: number;
-  durationMs: number; npc?: 'guide'; site?: PhotoSite; route?: RunRoute; peer?: Resident;
+  durationMs: number; npc?: 'guide'; site?: PhotoSite; route?: RunRoute; peer?: Resident; gathering?: true;
 };
 type HobbyActivity = {
   residentId: Resident; id: string; hobby: Hobby; label: string; startsAt: number;
   stage: 'inviting' | 'travelling' | 'active';
   arrivesAt?: number; endsAt?: number; npc?: 'guide'; npcApproach?: Omit<CityWalk, 'requestId'>;
   point: CityPoint; facing?: CityPoint; runPoints?: CityPoint[]; runMetres?: number; site?: PhotoSite; route?: RunRoute; peer?: Resident;
-  meetupId?: string;
+  meetupId?: string; gathering?: true;
 };
 type Reply = { decision: 'accepted' | 'declined'; detail: string; at: number };
 type Bond = { meetings: number; familiarity: number; lastSharedAt?: number };
@@ -125,7 +125,7 @@ export function makeHobbyActivity(residentId: Resident, action: Start, at: numbe
   };
 }
 
-export function beginTogether(state: HobbyState, activity: HobbyActivity, peer: Resident, at: number, meetupId: string) {
+export function beginTogether(state: HobbyState, activity: HobbyActivity, peer: Resident | undefined, at: number, meetupId?: string) {
   const profile = state.profiles[activity.residentId] ??= emptyProfile();
   profile.activity = { ...activity, peer, meetupId, stage: 'active', arrivesAt: at, endsAt: at + hobbyDuration(activity) };
   return profile.activity.endsAt!;
@@ -150,13 +150,13 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
       const completedAt = activity.endsAt;
       const { id, hobby, label, npc, site, runMetres } = activity;
       const record = { id, hobby, label, completedAt, npc, site, peer: activity.peer, route: activity.route,
-        metres: runMetres, durationMs: hobbyDuration(activity) };
+        metres: runMetres, durationMs: hobbyDuration(activity), gathering: activity.gathering };
       profile.progress ??= progressOf(profile);
       countRecord(profile.progress, record);
       if (hobby === 'photo' && site) {
         const photoId = 'photo-' + id;
         (state.photos ??= {})[photoId] ??= { id: photoId, recordId: id, author: resident, site, completedAt,
-          peer: activity.peer, meetupId: activity.meetupId, npc };
+          peer: activity.peer, meetupId: activity.meetupId, npc, gathering: activity.gathering };
       }
       onComplete?.(resident, record);
       profile.records = [...profile.records, record].slice(-16);
@@ -165,8 +165,9 @@ export function advanceHobbies(state: HobbyState, at: number, canLeave: (residen
       if (npc) profile.bond = { meetings: profile.bond.meetings + 1,
         familiarity: Math.min(100, profile.bond.familiarity + 8), lastSharedAt: completedAt };
       const result = hobby === 'run' ? `完成 ${Math.round(runMetres!)} 米跑步` : `在${label}留下取景纪念卡`;
+      const company = activity.peer ? '和 ' + activity.peer + ' 号一起' : npc ? '和阿榆一起' : activity.gathering ? '参加街区活动，' : '';
       state.events = [...state.events, { id: `hobby-${id}`, residentId: resident, happenedAt: completedAt,
-        provenance: SHARED_PILOT_PROVENANCE, text: `${resident} 号${activity.peer ? '和 ' + activity.peer + ' 号一起' : npc ? '和阿榆一起' : ''}${result}。` }].slice(-24);
+        provenance: SHARED_PILOT_PROVENANCE, text: `${resident} 号${company}${result}。` }].slice(-24);
       changed = true;
     } else if (activity.stage === 'travelling' && activity.arrivesAt !== undefined && at >= activity.arrivesAt) {
       activity.stage = 'active';

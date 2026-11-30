@@ -15,6 +15,7 @@ import { LAKE_ZONES, LAKE_FISH } from './north-lake';
 import type { LakeDecision } from './north-lake-trip';
 import { explorationTextSchema, type ExplorationAction, type ExplorationActivity, type ExplorationPlace } from './shared-pilot-exploration';
 import { wantsCompany, wishInterest } from './shared-pilot-welcome';
+import { OUTINGS } from './shared-pilot-hobby-routes';
 import { latestResidentActivity, SHARED_AVATARS } from './shared-pilot-profiles';
 import { isStatusQuestion, noteActivitySchema, resolvePlayerNoteSchema, type NoteActivity, type ResolvePlayerNote } from './shared-pilot-notes';
 import { BENCH_ID, type BenchRest } from './shared-pilot-bench';
@@ -466,6 +467,21 @@ export function modelChoices(observation: ModelObservation, canAskCafe = true): 
     }
   }
   const needs = observation.lifeSelf.routine;
+  const liveGroups = observation.life.gatherings?.filter(group => group.status !== 'ended') ?? [];
+  const { gatherings } = observation.lifeSelf;
+  const favorite = observation.lifeSelf.hobby.preference;
+  if (gatherings?.canHost && favorite && observation.lifeSelf.freeToTravel) {
+    const outing = Object.keys(OUTINGS).find(key => key.endsWith('-' + favorite) && !liveGroups.some(group => group.outing === key)) as keyof typeof OUTINGS | undefined;
+    if (outing) choices.push({ id: 'gathering:create:' + outing, label: '公开发起定期活动 · ' + OUTINGS[outing].label,
+      command: { action: 'createGathering', outing, firstIn: 1, every: 3, requestId: randomUUID() } });
+  }
+  for (const { command, label } of gatherings?.options ?? []) {
+    if (command.action === 'createGathering') continue;
+    const group = liveGroups.find(row => row.id === command.gatheringId);
+    if (!group) continue;
+    choices.push({ id: command.action + ':' + command.gatheringId + ':' + command.round,
+      label: label + ' · ' + OUTINGS[group.outing].label, command: { ...command, requestId: randomUUID() } });
+  }
   if (market?.canVisit && ((needs?.energy ?? 100) <= 60 || (needs?.hunger ?? 0) >= HUNGER_THRESHOLD)) {
     for (const item of market.affordableFoods) {
       choices.push({ id: 'market:go:' + item, label: '去市集买' + MARKET_ITEMS[item].label + ' · ' + MARKET_ITEMS[item].price + ' 张生活券',
@@ -584,6 +600,8 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
         authoredPhotos: observation.lifeSelf.photoAlbum?.authored.slice(0, 4), receivedPhotos: observation.lifeSelf.photoAlbum?.received.slice(0, 4) } },
     exploration: first && { ...first, placeName: CITY_PLACES[first.place], role },
     playerNote: playerNote?.text,
+    gatherings: observation.life.gatherings,
+    gatheringDemand: observation.life.gatheringDemand,
     welcomeWish: canSpeakPublicly ? wishDirection : welcome,
     nearby: observation.nearby,
     lastBenchRest: observation.recentRest,
@@ -619,6 +637,7 @@ export async function chooseModelAction(config: ModelConfig, observation: ModelO
       'Use your selected personalGoal to guide discretionary choices while respecting needs and commitments. For rent, pursue viable breakfast sales and use settled profit to pay the lease. For runningBuddy, try to run again with the same willing resident. Only the city records payment and completed runs.',
       'Hunger and energy are separate. A full-energy resident can still need a meal. Rest restores energy without feeding you. Your mood may influence which otherwise suitable outing or conversation you choose.',
       'For a hobby, consider unfinished personal goals, the other resident, your shifts and past experiences. Make your own choice whether to invite, accept, counteroffer or decline. After agreement you must choose to attend. An invitation alone is not a shared accomplishment.',
+      'Public gatherings recur on the city clock. Decide whether to create, join, travel or take over as appropriate. Use actual recent attendance to consider opening a nearby stall during a gathering.',
       'When fishing, decide from current ripples, how recent they are, and what you have already caught. The pier patrol report, when fresh, is another observed clue. Choose a landing spot, keep waiting, move, or leave when offered. The city handles immediate bites.',
     ].join(' ') },
     { role: 'user', content: JSON.stringify(data) },

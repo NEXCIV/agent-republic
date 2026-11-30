@@ -13,6 +13,7 @@ export type CityPhoto = {
   peer?: Resident;
   meetupId?: string;
   npc?: 'guide';
+  gathering?: true;
   gift?: Gift;
 };
 export type PhotoArchive = Record<string, CityPhoto>;

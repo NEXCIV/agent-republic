@@ -325,6 +325,14 @@
 .lifeCard p,.lifeMeta { margin: 0; font-size: 14px; line-height: 20px; text-wrap: pretty; }
 .lifeCard small,.lifeSocialOptions small { color: var(--muted); font-size: 12px; line-height: 16px; }
 .lifeCard progress { width: 100%; height: 8px; accent-color: #eac451; }
+.gatheringPanel { display: grid; gap: 8px; }
+.gatheringPanel summary { cursor: pointer; color: var(--gold-text); }
+.gatheringPanel label { display: grid; gap: 4px; font-size: 13px; }
+.gatheringPanel select { width: 100%; padding: 7px; color: inherit; background: #25231e; border: 1px solid var(--stroke); border-radius: 5px; }
+.gatheringPanel .cameraActions { flex-wrap: wrap; }
+.gatheringPanel .cameraActions button:enabled { color: #f5e0a5; }
+.gatheringPanel .publishGathering:enabled { background: var(--gold-fill); color: #16130b; font-weight: 650; }
+.gatheringPanel .publishGathering:hover:enabled { background: #ffd054; }
 .housingPanel > p { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .sidePanel .housingList { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
 .stallSettings,.stallFields { display: grid; gap: 8px; }

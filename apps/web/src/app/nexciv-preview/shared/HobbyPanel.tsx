@@ -182,7 +182,8 @@ export function HobbyPanel({ hobby, meetups, album, albumFocus, canDisplay, home
           const reunion = (mine || status === 'accepted') && invites.find(option => option.command.target === peer && OUTINGS[option.command.outing].hobby === 'photo');
           return <li key={photo.id}>
             <strong>{site}</strong>
-            <small>作者 {names[photo.author]}{photo.peer ? ' · 同行 ' + names[photo.peer] : photo.npc ? ' · 与阿榆同行' : ' · 独自取景'}</small>
+            <small>作者 {names[photo.author]}{photo.peer ? ' · 同行 ' + names[photo.peer] : photo.npc ? ' · 与阿榆同行'
+              : photo.gathering ? ' · 街区合拍' : ' · 独自取景'}</small>
             <time dateTime={new Date(photo.completedAt).toISOString()}>{recordTime.format(photo.completedAt)}</time>
             {status && <small>{mine
               ? (status === 'offered' ? '等待同伴回应' : status === 'accepted' ? '同伴已收下' : '同伴婉拒了赠送')
@@ -210,7 +211,7 @@ export function HobbyPanel({ hobby, meetups, album, albumFocus, canDisplay, home
           <strong>{record.label}</strong>
           <small>{[
             record.hobby === 'photo' ? '取景纪念卡' : runSummary(record.metres, record.durationMs) || '跑步记录',
-            record.peer ? '与' + names[record.peer] + '同行' : record.npc ? `与${companion}同行` : '独自完成',
+            record.peer ? '与' + names[record.peer] + '同行' : record.npc ? `与${companion}同行` : record.gathering ? '街区活动' : '独自完成',
           ].join(' · ')}</small>
           {record.hobby === 'photo' && record.site && <details className={styles.postcard}><summary>查看地点明信片</summary>
             <Image unoptimized width={640} height={360} src={'/nexciv-walk/postcards/' + record.site + '.webp'} alt={record.label + '的城市场景'} />
